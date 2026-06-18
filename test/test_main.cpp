@@ -531,18 +531,17 @@ int main() {
         std::remove((std::string(DB_MMAP) + ".key").c_str());
     }
 
-        // ============================================================
+    // ============================================================
     // 测试 8：查询接口（同步 + 异步逐条 + 异步批量）
     // ============================================================
-    std::cout << "\n=== Test 8: Query ===" << std::endl;
-    {
-        const char* DB_QUERY = "test_output/test_query.db";
-        const char* aesKey = "0123456789abcdef0123456789abcdef";
+    std::cout << "\n=== Test 8: Query ===" << std::endl; {
+        const char *DB_QUERY = "test_output/test_query.db";
+        const char *aesKey = "0123456789abcdef0123456789abcdef";
 
         std::remove(DB_QUERY);
         std::remove((std::string(DB_QUERY) + ".key").c_str());
 
-        SymphonyDB* db = nullptr;
+        SymphonyDB *db = nullptr;
         if (sym_db_open(DB_QUERY, aesKey, 32, &db) != SYM_OK) {
             fail("8a: Open failed");
             testsFailed++;
@@ -557,12 +556,13 @@ int main() {
 
             // 8c. 同步查询
             int rowCount = 0;
-            auto syncCb = [](void* data, int cols, const char** values, const char** names) -> int {
-                (*(int*)data)++;
+            auto syncCb = [](void *data, int cols, const char **values, const char **names) -> int {
+                (*(int *) data)++;
                 return 0;
             };
 
-            if (sym_db_query(db, "SELECT * FROM query_test", syncCb, &rowCount, nullptr, nullptr, 0) == SYM_OK && rowCount == 3) {
+            if (sym_db_query(db, "SELECT * FROM query_test", syncCb, &rowCount, nullptr, nullptr, 0) == SYM_OK &&
+                rowCount == 3) {
                 pass("8c: Sync query returned 3 rows");
             } else {
                 fail("8c: Sync query failed");
@@ -574,8 +574,8 @@ int main() {
 
             // 8e. 异步逐条查询
             std::atomic<int> asyncCount{0};
-            auto asyncCb = [](void* data, int cols, const char** values, const char** names) -> int {
-                (*(std::atomic<int>*)data)++;
+            auto asyncCb = [](void *data, int cols, const char **values, const char **names) -> int {
+                (*(std::atomic<int> *) data)++;
                 return 0;
             };
 
@@ -624,19 +624,18 @@ int main() {
         std::remove((std::string(DB_QUERY) + ".key").c_str());
     }
 
-        // ============================================================
+    // ============================================================
     // 测试 9：写入性能压测
     // ============================================================
-    std::cout << "\n=== Test 9: Write Performance ===" << std::endl;
-    {
-        const char* DB_PERF = "test_output/test_perf.db";
-        const char* aesKey = "0123456789abcdef0123456789abcdef";
+    std::cout << "\n=== Test 9: Write Performance ===" << std::endl; {
+        const char *DB_PERF = "test_output/test_perf.db";
+        const char *aesKey = "0123456789abcdef0123456789abcdef";
         const int N = 10000;
 
         // 9a. 同步写入
         {
             std::remove(DB_PERF);
-            SymphonyDB* db;
+            SymphonyDB *db;
             sym_db_open(DB_PERF, aesKey, 32, &db);
             sym_db_exec(db, "CREATE TABLE t (id INTEGER, data TEXT)");
 
@@ -648,8 +647,9 @@ int main() {
             }
             auto t1 = std::chrono::high_resolution_clock::now();
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-            std::cout << "  Sync  write: " << N << " rows in " << ms << " ms ("
-                      << (ms > 0 ? N * 1000 / ms : 0) << " rows/s)" << std::endl;
+            std::cout << "  Sync  write: " << N << " rows (" << (N * 50 / 1024) << " KB) in " << ms << " ms ("
+                    << (ms > 0 ? N * 1000 / ms : 0) << " rows/s, "
+                    << (ms > 0 ? (N * 50 / 1024) * 1000 / ms : 0) << " KB/s)" << std::endl;
             pass(ms < 5000 ? "9a: Sync write passed" : "9a: Sync write slow");
             sym_db_close(db);
         }
@@ -657,17 +657,17 @@ int main() {
         // 9b. 异步写入
         {
             std::remove(DB_PERF);
-            SymphonyDB* db;
+            SymphonyDB *db;
             sym_db_open(DB_PERF, aesKey, 32, &db);
             sym_db_exec(db, "CREATE TABLE t (id INTEGER, data TEXT)");
             sym_async_start(db);
 
             auto t0 = std::chrono::high_resolution_clock::now();
             for (int i = 0; i < N; i++) {
-                char* sql = (char*)malloc(128);
+                char *sql = (char *) malloc(128);
                 snprintf(sql, 128, "INSERT INTO t VALUES (%d, 'async')", i);
-                auto task = [](SymphonyDB* d, void* s) -> int {
-                    int rc = sym_db_exec(d, (const char*)s) == SYM_OK ? 0 : -1;
+                auto task = [](SymphonyDB *d, void *s) -> int {
+                    int rc = sym_db_exec(d, (const char *) s) == SYM_OK ? 0 : -1;
                     free(s);
                     return rc;
                 };
@@ -678,8 +678,9 @@ int main() {
             }
             auto t1 = std::chrono::high_resolution_clock::now();
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-            std::cout << "  Async write: " << N << " rows in " << ms << " ms ("
-                      << (ms > 0 ? N * 1000 / ms : 0) << " rows/s)" << std::endl;
+            std::cout << "  Async write: " << N << " rows (" << (N * 50 / 1024) << " KB) in " << ms << " ms ("
+                    << (ms > 0 ? N * 1000 / ms : 0) << " rows/s, "
+                    << (ms > 0 ? (N * 50 / 1024) * 1000 / ms : 0) << " KB/s)" << std::endl;
             pass(ms < 5000 ? "9b: Async write passed" : "9b: Async write slow");
             sym_async_stop(db);
             sym_db_close(db);
@@ -688,7 +689,7 @@ int main() {
         // 9c. 缓冲写入
         {
             std::remove(DB_PERF);
-            SymphonyDB* db;
+            SymphonyDB *db;
             sym_db_open(DB_PERF, aesKey, 32, &db);
             sym_db_exec(db, "CREATE TABLE t (id INTEGER, data TEXT)");
             sym_async_start(db);
@@ -706,8 +707,9 @@ int main() {
             }
             auto t1 = std::chrono::high_resolution_clock::now();
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-            std::cout << "  Buffer write: " << N << " rows in " << ms << " ms ("
-                      << (ms > 0 ? N * 1000 / ms : 0) << " rows/s)" << std::endl;
+            std::cout << "  Buffer write: " << N << " rows (" << (N * 50 / 1024) << " KB) in " << ms << " ms ("
+                    << (ms > 0 ? N * 1000 / ms : 0) << " rows/s, "
+                    << (ms > 0 ? (N * 50 / 1024) * 1000 / ms : 0) << " KB/s)" << std::endl;
             pass(ms < 5000 ? "9c: Buffer write passed" : "9c: Buffer write slow");
             sym_buffer_stop(db);
             sym_async_stop(db);
@@ -721,14 +723,13 @@ int main() {
     // ============================================================
     // 测试 10：查询性能压测
     // ============================================================
-    std::cout << "\n=== Test 10: Query Performance ===" << std::endl;
-    {
-        const char* DB_QP = "test_output/test_qperf.db";
-        const char* aesKey = "0123456789abcdef0123456789abcdef";
+    std::cout << "\n=== Test 10: Query Performance ===" << std::endl; {
+        const char *DB_QP = "test_output/test_qperf.db";
+        const char *aesKey = "0123456789abcdef0123456789abcdef";
         const int N = 10000;
 
         std::remove(DB_QP);
-        SymphonyDB* db;
+        SymphonyDB *db;
         sym_db_open(DB_QP, aesKey, 32, &db);
         sym_db_exec(db, "CREATE TABLE t (id INTEGER, data TEXT)");
         for (int i = 0; i < N; i++) {
@@ -740,24 +741,25 @@ int main() {
         // 10a. 同步查询
         {
             int count = 0;
-            auto cb = [](void* d, int c, const char** v, const char** n) -> int {
-                (*(int*)d)++;
+            auto cb = [](void *d, int c, const char **v, const char **n) -> int {
+                (*(int *) d)++;
                 return 0;
             };
             auto t0 = std::chrono::high_resolution_clock::now();
             sym_db_query(db, "SELECT * FROM t", cb, &count, nullptr, nullptr, 0);
             auto t1 = std::chrono::high_resolution_clock::now();
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-            std::cout << "  Sync  query: " << count << " rows in " << ms << " ms ("
-                      << (ms > 0 ? count * 1000 / ms : 0) << " rows/s)" << std::endl;
+            std::cout << "  Sync  query: " << count << " rows (" << (count * 50 / 1024) << " KB) in " << ms << " ms ("
+                    << (ms > 0 ? count * 1000 / ms : 0) << " rows/s, "
+                    << (ms > 0 ? (count * 50 / 1024) * 1000 / ms : 0) << " KB/s)" << std::endl;
             pass(count == N ? "10a: Sync query passed" : "10a: Sync query count mismatch");
         }
 
         // 10b. 异步逐条查询
         {
             std::atomic<int> count{0};
-            auto cb = [](void* d, int c, const char** v, const char** n) -> int {
-                (*(std::atomic<int>*)d)++;
+            auto cb = [](void *d, int c, const char **v, const char **n) -> int {
+                (*(std::atomic<int> *) d)++;
                 return 0;
             };
             sym_async_start(db);
@@ -767,8 +769,9 @@ int main() {
             auto t1 = std::chrono::high_resolution_clock::now();
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
             int c = count.load();
-            std::cout << "  Async query: " << c << " rows in " << ms << " ms ("
-                      << (ms > 0 ? c * 1000 / ms : 0) << " rows/s)" << std::endl;
+            std::cout << "  Async query: " << c << " rows (" << (c * 50 / 1024) << " KB) in " << ms << " ms ("
+                    << (ms > 0 ? c * 1000 / ms : 0) << " rows/s, "
+                    << (ms > 0 ? (c * 50 / 1024) * 1000 / ms : 0) << " KB/s)" << std::endl;
             pass(c == N ? "10b: Async query passed" : "10b: Async query count mismatch");
             sym_async_stop(db);
         }
@@ -782,8 +785,9 @@ int main() {
             auto t1 = std::chrono::high_resolution_clock::now();
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
             int rows = sym_query_row_count(handle);
-            std::cout << "  Batch query: " << rows << " rows in " << ms << " ms ("
-                      << (ms > 0 ? rows * 1000 / ms : 0) << " rows/s)" << std::endl;
+            std::cout << "  Batch query: " << rows << " rows (" << (rows * 50 / 1024) << " KB) in " << ms << " ms ("
+                    << (ms > 0 ? rows * 1000 / ms : 0) << " rows/s, "
+                    << (ms > 0 ? (rows * 50 / 1024) * 1000 / ms : 0) << " KB/s)" << std::endl;
             pass(rows == N ? "10c: Batch query passed" : "10c: Batch query count mismatch");
             sym_query_free(handle);
             sym_async_stop(db);
