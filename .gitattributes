@@ -1,0 +1,6 @@
+*.h linguist-language=C++
+*.c linguist-language=C
+CMakeLists.txt linguist-detectable=false
+*.md linguist-detectable=false
+*.txt linguist-detectable=false
+*.rc linguist-detectable=false

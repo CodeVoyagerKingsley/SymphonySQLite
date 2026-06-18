@@ -890,7 +890,7 @@ int main() {
     std::cout << "========================================" << std::endl;
 
     // 清理
-    //    cleanup();
+    cleanup();
 
     return testsFailed > 0 ? 1 : 0;
 }
