@@ -241,6 +241,24 @@ SYMPHONYSQLITE_EXPORT void sym_query_free(SymQueryHandle handle);
 SYMPHONYSQLITE_EXPORT SymQueryProgress sym_query_progress(SymphonyDB *db);
 
 // ============================================================
+// 数据库管理
+// ============================================================
+
+// 更换数据库加密密钥
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_rekey(
+    SymphonyDB *db,
+    const char *newAesKey,
+    int keyLen
+);
+
+// 备份数据库到指定路径
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_backup(
+    SymphonyDB *db,
+    const char *backupPath
+);
+
+
+// ============================================================
 // 错误信息
 // ============================================================
 

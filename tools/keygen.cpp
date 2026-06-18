@@ -12,7 +12,31 @@
 #include <cstdio>
 #include <cstring>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+// Windows 控制台编码处理
+class ConsoleEncodingHelper {
+private:
+    UINT originalOutputCP;
+    UINT originalInputCP;
+
+public:
+    ConsoleEncodingHelper() {
+        originalOutputCP = GetConsoleOutputCP();
+        originalInputCP = GetConsoleCP();
+        SetConsoleOutputCP(CP_UTF8);
+        SetConsoleCP(CP_UTF8);
+    }
+
+    ~ConsoleEncodingHelper() {
+        SetConsoleOutputCP(originalOutputCP);
+        SetConsoleCP(originalInputCP);
+    }
+};
 int main() {
+    ConsoleEncodingHelper encodingHelper;
     // 生成 RSA-4096 密钥对
     EVP_PKEY* pkey = EVP_PKEY_new();
     EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
@@ -69,7 +93,7 @@ int main() {
     BIO_free(privBio);
     EVP_PKEY_free(pkey);
 
-    printf("\n// 将以上代码复制到 SymphonySQLite.cpp 的 BUILTIN 区域，替换 PLACEHOLDER\n");
+    printf("\n// 将以上代码复制到 builtin_keys.h 的 BUILTIN 区域，替换 PLACEHOLDER\n");
 
     return 0;
 }

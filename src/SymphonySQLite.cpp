@@ -1336,3 +1336,60 @@ static bool openReaderConnection(SymphonyDB* db) {
 
     return true;
 }
+
+
+
+
+// ============================================================
+// 数据库管理
+// ============================================================
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_rekey(
+    SymphonyDB* db,
+    const char* newAesKey,
+    int keyLen)
+{
+    if (!db || !db->handle || !newAesKey || keyLen <= 0) return SYM_ERR_INTERNAL;
+
+    // 先 checkpoint，确保 WAL 写回主文件
+    sqlite3_exec(db->handle, "PRAGMA wal_checkpoint(TRUNCATE)", nullptr, nullptr, nullptr);
+
+    int rc = sqlite3_rekey(db->handle, newAesKey, keyLen);
+    if (rc != SQLITE_OK) {
+        db->lastError = sqlite3_errmsg(db->handle);
+        return SYM_ERR_KEY;
+    }
+
+    char* errMsg = nullptr;
+    if (sqlite3_exec(db->handle, "SELECT count(*) FROM sqlite_master",
+                     nullptr, nullptr, &errMsg) != SQLITE_OK) {
+        db->lastError = errMsg ? errMsg : "Rekey verification failed";
+        sqlite3_free(errMsg);
+        return SYM_ERR_KEY;
+                     }
+
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_backup(
+    SymphonyDB* db,
+    const char* backupPath)
+{
+    if (!db || !db->handle || !backupPath) return SYM_ERR_INTERNAL;
+
+    // WAL checkpoint
+    sqlite3_exec(db->handle, "PRAGMA wal_checkpoint(TRUNCATE)", nullptr, nullptr, nullptr);
+
+    // 复制文件
+    std::ifstream src(db->filePath, std::ios::binary);
+    std::ofstream dst(backupPath, std::ios::binary);
+    if (!src || !dst) {
+        db->lastError = "Failed to copy database file";
+        return SYM_ERR_SQL;
+    }
+    dst << src.rdbuf();
+    src.close();
+    dst.close();
+
+    return SYM_OK;
+}
