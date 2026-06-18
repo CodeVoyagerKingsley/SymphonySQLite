@@ -120,6 +120,8 @@ SYMPHONYSQLITE_EXPORT int sym_db_get_schema_version(SymphonyDB *db);
 // 写任务回调：返回 0 成功，非 0 失败
 typedef int (*SymWriteTask)(SymphonyDB *db, void *userData);
 
+static bool openReaderConnection(SymphonyDB *db);
+
 // 启动异步写入线程
 SYMPHONYSQLITE_EXPORT SymphonyError sym_async_start(SymphonyDB *db);
 
@@ -171,6 +173,72 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_set_mmap_size(SymphonyDB *db, int64_t
 
 // 获取当前 mmap 大小
 SYMPHONYSQLITE_EXPORT int64_t sym_db_get_mmap_size(SymphonyDB *db);
+
+
+// ============================================================
+// 查询接口
+// ============================================================
+
+// 查询结果句柄
+typedef void *SymQueryHandle;
+
+// 查询进度
+typedef struct {
+    int currentRow;
+    int totalRows;
+    int finished; // 0=进行中, 1=完成, -1=出错
+    int errorCode;
+} SymQueryProgress;
+
+// 行回调：返回 0 继续，非 0 停止
+typedef int (*SymRowCallback)(void *userData, int cols, const char **values, const char **colNames);
+
+// 进度回调
+typedef void (*SymProgressCallback)(int currentRow, int totalRows, void *userData);
+
+// A. 同步查询（阻塞，逐行回调 + 进度回调）
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_query(
+    SymphonyDB *db,
+    const char *sql,
+    SymRowCallback rowCallback,
+    void *rowUserData,
+    SymProgressCallback progCallback,
+    void *progUserData,
+    int progressInterval
+);
+
+// B. 异步逐条查询（后台线程，逐行回调 + 进度回调）
+SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query(
+    SymphonyDB *db,
+    const char *sql,
+    SymRowCallback rowCallback,
+    void *rowUserData,
+    SymProgressCallback progCallback,
+    void *progUserData,
+    int progressInterval
+);
+
+// C. 异步批量查询（后台线程，返回句柄，轮询进度）
+SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query_batch(
+    SymphonyDB *db,
+    const char *sql,
+    SymQueryHandle *outHandle,
+    SymQueryProgress *outProgress // 可为 nullptr
+);
+
+// 从句柄取数据
+SYMPHONYSQLITE_EXPORT int sym_query_row_count(SymQueryHandle handle);
+
+SYMPHONYSQLITE_EXPORT int sym_query_col_count(SymQueryHandle handle);
+
+SYMPHONYSQLITE_EXPORT const char *sym_query_get(SymQueryHandle handle, int row, int col);
+
+SYMPHONYSQLITE_EXPORT const char *sym_query_col_name(SymQueryHandle handle, int col);
+
+SYMPHONYSQLITE_EXPORT void sym_query_free(SymQueryHandle handle);
+
+// 获取查询进度（B/C 模式用，线程安全）
+SYMPHONYSQLITE_EXPORT SymQueryProgress sym_query_progress(SymphonyDB *db);
 
 // ============================================================
 // 错误信息

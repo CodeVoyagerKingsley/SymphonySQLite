@@ -45,37 +45,27 @@ static const char* FILE_MAGIC_END   = "SYME";
 static const int   AES_KEY_SIZE     = 32;
 
 // ============================================================
+// 内部查询引擎（三个接口共用）
+// ============================================================
+
+struct QueryResult {
+    int rowCount;
+    int colCount;
+    std::vector<std::vector<std::string>> data;
+    std::vector<std::string> colNames;
+};
+
+
+// ============================================================
 // 全局 Schema 配置
 // ============================================================
 static std::string g_customSchema;
 
-// 默认内置 Schema（鼠标键盘宏场景）
 static const char* BUILTIN_SCHEMA = R"SQL(
-    CREATE TABLE IF NOT EXISTS macro_config (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        device_type TEXT DEFAULT 'keyboard',
-        created_at TEXT DEFAULT (datetime('now')),
-        updated_at TEXT DEFAULT (datetime('now'))
-    );
-
-    CREATE TABLE IF NOT EXISTS macro_event (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        config_id INTEGER NOT NULL,
-        seq INTEGER NOT NULL,
-        event_type TEXT NOT NULL,
-        key_code INTEGER DEFAULT 0,
-        x INTEGER DEFAULT 0,
-        y INTEGER DEFAULT 0,
-        delay_ms INTEGER DEFAULT 0,
-        FOREIGN KEY(config_id) REFERENCES macro_config(id) ON DELETE CASCADE
-    );
-
     CREATE TABLE IF NOT EXISTS _sym_schema_version (
         version INTEGER PRIMARY KEY,
         applied_at TEXT DEFAULT (datetime('now'))
     );
-
     INSERT OR IGNORE INTO _sym_schema_version (version) VALUES (1);
 )SQL";
 
@@ -313,7 +303,8 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open(
     }
 
     sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
-
+    db->keyMode = 0;
+    db->aesKeyPlain.assign(aesKey, keyLen);
     *outDB = db;
     return SYM_OK;
 }
@@ -479,7 +470,8 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_encrypted(
 
     writeEncryptedKeyToFile(path, encryptedKey, encryptedLen);
     free(encryptedKey);
-
+    db->keyMode = 1;
+    db->storageDir = storageDir;
     *outDB = db;
     return SYM_OK;
 }
@@ -561,7 +553,8 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_encrypted(
     }
 
     sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
-
+    db->keyMode = 1;
+    db->storageDir = storageDir;
     *outDB = db;
     return SYM_OK;
 }
@@ -632,7 +625,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_builtin(
 
     writeEncryptedKeyToFile(path, encryptedKey, encryptedLen);
     free(encryptedKey);
-
+    db->keyMode = 2;
     *outDB = db;
     return SYM_OK;
 }
@@ -708,7 +701,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin(
     }
 
     sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
-
+    db->keyMode = 2;
     *outDB = db;
     return SYM_OK;
 }
@@ -780,7 +773,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin_with_key(
     }
 
     sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
-
+    db->keyMode = 2;
     *outDB = db;
     return SYM_OK;
 }
@@ -830,6 +823,301 @@ SYMPHONYSQLITE_EXPORT int sym_db_get_schema_version(SymphonyDB* db) {
     return version;
 }
 
+
+
+static SymphonyError executeQuery(
+    sqlite3* handle,
+    const char* sql,
+    SymRowCallback rowCallback, void* rowUserData,
+    SymProgressCallback progCallback, void* progUserData,
+    int progressInterval,
+    SymQueryHandle* outHandle,
+    SymQueryProgress* outProgress)
+{
+    if (!handle || !sql) return SYM_ERR_INTERNAL;
+    if (progressInterval <= 0) progressInterval = 100;
+
+    // 1. 先查总行数
+    int totalRows = -1;
+    char* countSql = nullptr;
+    if (strstr(sql, "SELECT") == sql || strstr(sql, "select") == sql) {
+        countSql = (char*)malloc(strlen(sql) + 64);
+        snprintf(countSql, strlen(sql) + 64, "SELECT COUNT(*) FROM (%s)", sql);
+        sqlite3_stmt* countStmt = nullptr;
+        if (sqlite3_prepare_v2(handle, countSql, -1, &countStmt, nullptr) == SQLITE_OK) {
+            if (sqlite3_step(countStmt) == SQLITE_ROW) {
+                totalRows = sqlite3_column_int(countStmt, 0);
+            }
+            sqlite3_finalize(countStmt);
+        }
+        free(countSql);
+    }
+
+    if (outProgress) {
+        outProgress->totalRows = totalRows;
+        outProgress->currentRow = 0;
+        outProgress->finished = 0;
+        outProgress->errorCode = 0;
+    }
+
+    // 2. 执行实际查询
+    sqlite3_stmt* stmt = nullptr;
+    int rc = sqlite3_prepare_v2(handle, sql, -1, &stmt, nullptr);
+    if (rc != SQLITE_OK) {
+        if (outProgress) {
+            outProgress->finished = -1;
+            outProgress->errorCode = rc;
+        }
+        return SYM_ERR_SQL;
+    }
+
+    int colCount = sqlite3_column_count(stmt);
+    int currentRow = 0;
+
+    // 如果输出句柄，准备结果容器
+    QueryResult* result = nullptr;
+    if (outHandle) {
+        result = new QueryResult();
+        result->colCount = colCount;
+        for (int i = 0; i < colCount; i++) {
+            result->colNames.push_back(sqlite3_column_name(stmt, i) ? sqlite3_column_name(stmt, i) : "");
+        }
+    }
+
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        currentRow++;
+
+        // 收集结果（句柄模式）
+        if (result) {
+            std::vector<std::string> row;
+            for (int i = 0; i < colCount; i++) {
+                const char* text = (const char*)sqlite3_column_text(stmt, i);
+                row.push_back(text ? text : "");
+            }
+            result->data.push_back(std::move(row));
+        }
+
+        // 行回调（A/B 模式）
+        if (rowCallback) {
+            std::vector<const char*> values(colCount);
+            std::vector<const char*> names(colCount);
+            for (int i = 0; i < colCount; i++) {
+                values[i] = (const char*)sqlite3_column_text(stmt, i);
+                names[i] = sqlite3_column_name(stmt, i);
+            }
+            if (rowCallback(rowUserData, colCount, values.data(), names.data()) != 0) {
+                // 调用者要求停止
+                break;
+            }
+        }
+
+        // 进度回调
+        if (progCallback && (currentRow % progressInterval == 0)) {
+            progCallback(currentRow, totalRows, progUserData);
+        }
+
+        // 更新进度结构体
+        if (outProgress) {
+            outProgress->currentRow = currentRow;
+        }
+    }
+
+    sqlite3_finalize(stmt);
+
+    // 完成
+    if (outProgress) {
+        outProgress->currentRow = currentRow;
+        outProgress->finished = (rc == SQLITE_DONE) ? 1 : -1;
+        outProgress->errorCode = outProgress->finished == -1 ? rc : 0;
+    }
+
+    // 最终进度回调
+    if (progCallback) {
+        progCallback(currentRow, totalRows, progUserData);
+    }
+
+    // 输出句柄
+    if (outHandle && result) {
+        result->rowCount = currentRow;
+        *outHandle = result;
+    }
+
+    return SYM_OK;
+}
+
+// ============================================================
+// A. 同步查询
+// ============================================================
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_query(
+    SymphonyDB* db,
+    const char* sql,
+    SymRowCallback rowCallback,
+    void* rowUserData,
+    SymProgressCallback progCallback,
+    void* progUserData,
+    int progressInterval)
+{
+    if (!db || !db->handle || !sql) return SYM_ERR_INTERNAL;
+    return executeQuery(db->handle, sql, rowCallback, rowUserData,
+                        progCallback, progUserData, progressInterval,
+                        nullptr, nullptr);
+}
+
+// ============================================================
+// B. 异步逐条查询
+// ============================================================
+
+static void readerThreadFunc(SymphonyDB* db, const char* sql,
+    SymRowCallback rowCallback, void* rowUserData,
+    SymProgressCallback progCallback, void* progUserData,
+    int progressInterval) {
+
+    if (!db->reader || !db->reader->handle) return;
+
+    SymQueryProgress prog;
+    executeQuery(db->reader->handle, sql, rowCallback, rowUserData,
+                 progCallback, progUserData, progressInterval,
+                 nullptr, &prog);
+
+    db->reader->progressCurrentRow = prog.currentRow;
+    db->reader->progressTotalRows = prog.totalRows;
+    db->reader->progressFinished = prog.finished;
+    db->reader->progressErrorCode = prog.errorCode;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query(
+    SymphonyDB* db,
+    const char* sql,
+    SymRowCallback rowCallback,
+    void* rowUserData,
+    SymProgressCallback progCallback,
+    void* progUserData,
+    int progressInterval)
+{
+    if (!db || !sql) return SYM_ERR_INTERNAL;
+    if (!db->reader || !db->reader->handle) return SYM_ERR_INTERNAL;
+
+    char* sqlCopy = (char*)malloc(strlen(sql) + 1);
+    strcpy(sqlCopy, sql);
+
+    db->reader->progressCurrentRow = 0;
+    db->reader->progressTotalRows = -1;
+    db->reader->progressFinished = 0;
+    db->reader->progressErrorCode = 0;
+
+    std::thread t(readerThreadFunc, db, sqlCopy, rowCallback, rowUserData,
+                  progCallback, progUserData, progressInterval);
+    t.detach();
+
+    return SYM_OK;
+}
+
+// ============================================================
+// C. 异步批量查询
+// ============================================================
+
+static void batchReaderFunc(SymphonyDB* db, char* sql) {
+    if (!db->reader || !db->reader->handle) {
+        free(sql);
+        return;
+    }
+
+    SymQueryHandle handle = nullptr;
+    SymQueryProgress prog;
+    executeQuery(db->reader->handle, sql, nullptr, nullptr,
+                 nullptr, nullptr, 0,
+                 &handle, &prog);
+
+    db->reader->resultHandle = handle;
+    db->reader->progressCurrentRow = prog.currentRow;
+    db->reader->progressTotalRows = prog.totalRows;
+    db->reader->progressFinished = prog.finished;
+    db->reader->progressErrorCode = prog.errorCode;
+    free(sql);
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query_batch(
+    SymphonyDB* db,
+    const char* sql,
+    SymQueryHandle* outHandle,
+    SymQueryProgress* outProgress)
+{
+    if (!db || !sql || !outHandle) return SYM_ERR_INTERNAL;
+    if (!db->reader || !db->reader->handle) return SYM_ERR_INTERNAL;
+
+    char* sqlCopy = (char*)malloc(strlen(sql) + 1);
+    strcpy(sqlCopy, sql);
+
+    db->reader->progressCurrentRow = 0;
+    db->reader->progressTotalRows = -1;
+    db->reader->progressFinished = 0;
+    db->reader->progressErrorCode = 0;
+    db->reader->resultHandle = nullptr;
+
+    std::thread t(batchReaderFunc, db, sqlCopy);
+    t.join();  // 等待查询完成
+
+    *outHandle = db->reader->resultHandle;
+
+    if (outProgress) {
+        outProgress->currentRow = db->reader->progressCurrentRow;
+        outProgress->totalRows = db->reader->progressTotalRows;
+        outProgress->finished = db->reader->progressFinished;
+        outProgress->errorCode = db->reader->progressErrorCode;
+    }
+
+    return SYM_OK;
+}
+
+// ============================================================
+// 句柄操作
+// ============================================================
+
+SYMPHONYSQLITE_EXPORT int sym_query_row_count(SymQueryHandle handle) {
+    if (!handle) return 0;
+    return ((QueryResult*)handle)->rowCount;
+}
+
+SYMPHONYSQLITE_EXPORT int sym_query_col_count(SymQueryHandle handle) {
+    if (!handle) return 0;
+    return ((QueryResult*)handle)->colCount;
+}
+
+SYMPHONYSQLITE_EXPORT const char* sym_query_get(SymQueryHandle handle, int row, int col) {
+    if (!handle) return nullptr;
+    QueryResult* r = (QueryResult*)handle;
+    if (row < 0 || row >= r->rowCount || col < 0 || col >= r->colCount) return nullptr;
+    return r->data[row][col].c_str();
+}
+
+SYMPHONYSQLITE_EXPORT const char* sym_query_col_name(SymQueryHandle handle, int col) {
+    if (!handle) return nullptr;
+    QueryResult* r = (QueryResult*)handle;
+    if (col < 0 || col >= r->colCount) return nullptr;
+    return r->colNames[col].c_str();
+}
+
+SYMPHONYSQLITE_EXPORT void sym_query_free(SymQueryHandle handle) {
+    if (handle) delete (QueryResult*)handle;
+}
+
+// ============================================================
+// 进度查询（B/C 模式）
+// ============================================================
+
+SYMPHONYSQLITE_EXPORT SymQueryProgress sym_query_progress(SymphonyDB* db) {
+    SymQueryProgress p = {0, -1, -1, 0};
+    if (!db || !db->reader) return p;
+    p.currentRow = db->reader->progressCurrentRow;
+    p.totalRows = db->reader->progressTotalRows;
+    p.finished = db->reader->progressFinished;
+    p.errorCode = db->reader->progressErrorCode;
+    return p;
+}
+
+
+
 // ============================================================
 // 错误信息
 // ============================================================
@@ -853,6 +1141,18 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_start(SymphonyDB* db) {
     if (!db->asyncQueue->start()) {
         return SYM_ERR_BUSY;
     }
+
+    // 创建 Reader 连接
+    if (!db->reader) {
+        db->reader = new ReaderContext();
+        if (!openReaderConnection(db)) {
+            delete db->reader;
+            db->reader = nullptr;
+            return SYM_ERR_OPEN;
+        }
+        db->reader->running.store(true);
+    }
+
     return SYM_OK;
 }
 
@@ -965,4 +1265,74 @@ SYMPHONYSQLITE_EXPORT int64_t sym_db_get_mmap_size(SymphonyDB* db) {
         sqlite3_finalize(stmt);
     }
     return size;
+}
+
+
+static bool openReaderConnection(SymphonyDB* db) {
+    if (!db || !db->reader) return false;
+
+    int rc = sqlite3_open(db->filePath.c_str(), &db->reader->handle);
+    if (rc != SQLITE_OK) return false;
+
+    unsigned char aesKey[32];
+    bool gotKey = false;
+
+    if (db->keyMode == 0) {
+        // 简单模式：直接用存的明文密钥
+        if (db->aesKeyPlain.size() >= 32) {
+            memcpy(aesKey, db->aesKeyPlain.data(), 32);
+            gotKey = true;
+        }
+    } else if (db->keyMode == 1) {
+        // 本地 RSA：读 .key 文件 + PEM 私钥解密
+        unsigned char* encryptedKey = nullptr;
+        size_t encryptedLen = 0;
+        if (readEncryptedKeyFromFile(db->filePath.c_str(), &encryptedKey, &encryptedLen)) {
+            std::string privPath = db->storageDir + "/private.pem";
+            std::string privateKeyPEM = readFile(privPath.c_str());
+            if (!privateKeyPEM.empty()) {
+                unsigned char* outKey = nullptr;
+                size_t outLen = 0;
+                if (rsaDecrypt(encryptedKey, encryptedLen, privateKeyPEM.c_str(), &outKey, &outLen)) {
+                    if (outLen == 32) {
+                        memcpy(aesKey, outKey, 32);
+                        gotKey = true;
+                    }
+                    free(outKey);
+                }
+            }
+            free(encryptedKey);
+        }
+    } else if (db->keyMode == 2) {
+        // 内置 RSA：读 .key 文件 + BUILTIN_PRIVATE_KEY 解密
+        unsigned char* encryptedKey = nullptr;
+        size_t encryptedLen = 0;
+        if (readEncryptedKeyFromFile(db->filePath.c_str(), &encryptedKey, &encryptedLen)) {
+            unsigned char* outKey = nullptr;
+            size_t outLen = 0;
+            if (rsaDecrypt(encryptedKey, encryptedLen, BUILTIN_PRIVATE_KEY, &outKey, &outLen)) {
+                if (outLen == 32) {
+                    memcpy(aesKey, outKey, 32);
+                    gotKey = true;
+                }
+                free(outKey);
+            }
+            free(encryptedKey);
+        }
+    }
+
+    if (!gotKey) {
+        sqlite3_close(db->reader->handle);
+        db->reader->handle = nullptr;
+        return false;
+    }
+
+    rc = sqlite3_key(db->reader->handle, aesKey, 32);
+    if (rc != SQLITE_OK) {
+        sqlite3_close(db->reader->handle);
+        db->reader->handle = nullptr;
+        return false;
+    }
+
+    return true;
 }

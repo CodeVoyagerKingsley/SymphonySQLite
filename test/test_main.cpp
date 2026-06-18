@@ -11,7 +11,7 @@
 #include <string>
 #include <thread>
 #include <chrono>
-
+#include <atomic>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -59,6 +59,16 @@ static void cleanup() {
 }
 
 int main() {
+    // 注册测试用的业务表
+    sym_db_set_schema(R"SQL(
+        CREATE TABLE IF NOT EXISTS test1 (id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS test2 (id INTEGER PRIMARY KEY, data TEXT);
+        CREATE TABLE IF NOT EXISTS test3 (id INTEGER PRIMARY KEY, info TEXT);
+        CREATE TABLE IF NOT EXISTS async_test (id INTEGER PRIMARY KEY, value INTEGER);
+        CREATE TABLE IF NOT EXISTS buf_test (id INTEGER PRIMARY KEY, data TEXT);
+        CREATE TABLE IF NOT EXISTS mmap_test (id INTEGER, data TEXT);
+        CREATE TABLE IF NOT EXISTS simd_test (id INTEGER, data TEXT);
+    )SQL");
     makeDir(TEST_DIR);
     makeDir(RSA_DIR);
 
@@ -519,6 +529,267 @@ int main() {
 
         std::remove(DB_MMAP);
         std::remove((std::string(DB_MMAP) + ".key").c_str());
+    }
+
+        // ============================================================
+    // 测试 8：查询接口（同步 + 异步逐条 + 异步批量）
+    // ============================================================
+    std::cout << "\n=== Test 8: Query ===" << std::endl;
+    {
+        const char* DB_QUERY = "test_output/test_query.db";
+        const char* aesKey = "0123456789abcdef0123456789abcdef";
+
+        std::remove(DB_QUERY);
+        std::remove((std::string(DB_QUERY) + ".key").c_str());
+
+        SymphonyDB* db = nullptr;
+        if (sym_db_open(DB_QUERY, aesKey, 32, &db) != SYM_OK) {
+            fail("8a: Open failed");
+            testsFailed++;
+        } else {
+            pass("8a: Database opened");
+
+            sym_db_exec(db, "CREATE TABLE IF NOT EXISTS query_test (id INTEGER, name TEXT)");
+            sym_db_exec(db, "INSERT INTO query_test VALUES (1, 'Alice')");
+            sym_db_exec(db, "INSERT INTO query_test VALUES (2, 'Bob')");
+            sym_db_exec(db, "INSERT INTO query_test VALUES (3, 'Carol')");
+            pass("8b: Test data inserted");
+
+            // 8c. 同步查询
+            int rowCount = 0;
+            auto syncCb = [](void* data, int cols, const char** values, const char** names) -> int {
+                (*(int*)data)++;
+                return 0;
+            };
+
+            if (sym_db_query(db, "SELECT * FROM query_test", syncCb, &rowCount, nullptr, nullptr, 0) == SYM_OK && rowCount == 3) {
+                pass("8c: Sync query returned 3 rows");
+            } else {
+                fail("8c: Sync query failed");
+                testsFailed++;
+            }
+
+            // 8d. 启动异步（创建 Reader）
+            sym_async_start(db);
+
+            // 8e. 异步逐条查询
+            std::atomic<int> asyncCount{0};
+            auto asyncCb = [](void* data, int cols, const char** values, const char** names) -> int {
+                (*(std::atomic<int>*)data)++;
+                return 0;
+            };
+
+            if (sym_async_query(db, "SELECT * FROM query_test", asyncCb, &asyncCount, nullptr, nullptr, 0) == SYM_OK) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                if (asyncCount.load() == 3) {
+                    pass("8e: Async query returned 3 rows");
+                } else {
+                    std::cout << "  Got: " << asyncCount.load() << std::endl;
+                    fail("8e: Async query count mismatch");
+                    testsFailed++;
+                }
+            } else {
+                fail("8e: Async query start failed");
+                testsFailed++;
+            }
+
+            // 8f. 异步批量查询
+            SymQueryHandle handle = nullptr;
+            SymQueryProgress prog;
+            if (sym_async_query_batch(db, "SELECT * FROM query_test", &handle, &prog) == SYM_OK) {
+                // 轮询等待完成
+                bool done = false;
+                for (int i = 0; i < 50 && !done; i++) {
+                    prog = sym_query_progress(db);
+                    if (prog.finished == 1) done = true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
+                if (done) {
+                    pass("8f: Batch query completed");
+                } else {
+                    fail("8f: Batch query timeout");
+                    testsFailed++;
+                }
+            } else {
+                fail("8f: Batch query start failed");
+                testsFailed++;
+            }
+
+            sym_async_stop(db);
+            sym_db_close(db);
+            testsPassed++;
+        }
+
+        std::remove(DB_QUERY);
+        std::remove((std::string(DB_QUERY) + ".key").c_str());
+    }
+
+        // ============================================================
+    // 测试 9：写入性能压测
+    // ============================================================
+    std::cout << "\n=== Test 9: Write Performance ===" << std::endl;
+    {
+        const char* DB_PERF = "test_output/test_perf.db";
+        const char* aesKey = "0123456789abcdef0123456789abcdef";
+        const int N = 10000;
+
+        // 9a. 同步写入
+        {
+            std::remove(DB_PERF);
+            SymphonyDB* db;
+            sym_db_open(DB_PERF, aesKey, 32, &db);
+            sym_db_exec(db, "CREATE TABLE t (id INTEGER, data TEXT)");
+
+            auto t0 = std::chrono::high_resolution_clock::now();
+            for (int i = 0; i < N; i++) {
+                char sql[128];
+                snprintf(sql, sizeof(sql), "INSERT INTO t VALUES (%d, 'sync')", i);
+                sym_db_exec(db, sql);
+            }
+            auto t1 = std::chrono::high_resolution_clock::now();
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+            std::cout << "  Sync  write: " << N << " rows in " << ms << " ms ("
+                      << (ms > 0 ? N * 1000 / ms : 0) << " rows/s)" << std::endl;
+            pass(ms < 5000 ? "9a: Sync write passed" : "9a: Sync write slow");
+            sym_db_close(db);
+        }
+
+        // 9b. 异步写入
+        {
+            std::remove(DB_PERF);
+            SymphonyDB* db;
+            sym_db_open(DB_PERF, aesKey, 32, &db);
+            sym_db_exec(db, "CREATE TABLE t (id INTEGER, data TEXT)");
+            sym_async_start(db);
+
+            auto t0 = std::chrono::high_resolution_clock::now();
+            for (int i = 0; i < N; i++) {
+                char* sql = (char*)malloc(128);
+                snprintf(sql, 128, "INSERT INTO t VALUES (%d, 'async')", i);
+                auto task = [](SymphonyDB* d, void* s) -> int {
+                    int rc = sym_db_exec(d, (const char*)s) == SYM_OK ? 0 : -1;
+                    free(s);
+                    return rc;
+                };
+                sym_async_submit(db, task, sql);
+            }
+            while (sym_async_pending(db) > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            auto t1 = std::chrono::high_resolution_clock::now();
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+            std::cout << "  Async write: " << N << " rows in " << ms << " ms ("
+                      << (ms > 0 ? N * 1000 / ms : 0) << " rows/s)" << std::endl;
+            pass(ms < 5000 ? "9b: Async write passed" : "9b: Async write slow");
+            sym_async_stop(db);
+            sym_db_close(db);
+        }
+
+        // 9c. 缓冲写入
+        {
+            std::remove(DB_PERF);
+            SymphonyDB* db;
+            sym_db_open(DB_PERF, aesKey, 32, &db);
+            sym_db_exec(db, "CREATE TABLE t (id INTEGER, data TEXT)");
+            sym_async_start(db);
+            sym_buffer_start(db, 64);
+
+            auto t0 = std::chrono::high_resolution_clock::now();
+            for (int i = 0; i < N; i++) {
+                char sql[128];
+                snprintf(sql, sizeof(sql), "INSERT INTO t VALUES (%d, 'buffer')", i);
+                sym_buffer_write(db, sql);
+            }
+            sym_buffer_flush(db);
+            while (sym_async_pending(db) > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            auto t1 = std::chrono::high_resolution_clock::now();
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+            std::cout << "  Buffer write: " << N << " rows in " << ms << " ms ("
+                      << (ms > 0 ? N * 1000 / ms : 0) << " rows/s)" << std::endl;
+            pass(ms < 5000 ? "9c: Buffer write passed" : "9c: Buffer write slow");
+            sym_buffer_stop(db);
+            sym_async_stop(db);
+            sym_db_close(db);
+        }
+
+        std::remove(DB_PERF);
+        std::remove((std::string(DB_PERF) + ".key").c_str());
+    }
+
+    // ============================================================
+    // 测试 10：查询性能压测
+    // ============================================================
+    std::cout << "\n=== Test 10: Query Performance ===" << std::endl;
+    {
+        const char* DB_QP = "test_output/test_qperf.db";
+        const char* aesKey = "0123456789abcdef0123456789abcdef";
+        const int N = 10000;
+
+        std::remove(DB_QP);
+        SymphonyDB* db;
+        sym_db_open(DB_QP, aesKey, 32, &db);
+        sym_db_exec(db, "CREATE TABLE t (id INTEGER, data TEXT)");
+        for (int i = 0; i < N; i++) {
+            char sql[128];
+            snprintf(sql, sizeof(sql), "INSERT INTO t VALUES (%d, 'query')", i);
+            sym_db_exec(db, sql);
+        }
+
+        // 10a. 同步查询
+        {
+            int count = 0;
+            auto cb = [](void* d, int c, const char** v, const char** n) -> int {
+                (*(int*)d)++;
+                return 0;
+            };
+            auto t0 = std::chrono::high_resolution_clock::now();
+            sym_db_query(db, "SELECT * FROM t", cb, &count, nullptr, nullptr, 0);
+            auto t1 = std::chrono::high_resolution_clock::now();
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+            std::cout << "  Sync  query: " << count << " rows in " << ms << " ms ("
+                      << (ms > 0 ? count * 1000 / ms : 0) << " rows/s)" << std::endl;
+            pass(count == N ? "10a: Sync query passed" : "10a: Sync query count mismatch");
+        }
+
+        // 10b. 异步逐条查询
+        {
+            std::atomic<int> count{0};
+            auto cb = [](void* d, int c, const char** v, const char** n) -> int {
+                (*(std::atomic<int>*)d)++;
+                return 0;
+            };
+            sym_async_start(db);
+            auto t0 = std::chrono::high_resolution_clock::now();
+            sym_async_query(db, "SELECT * FROM t", cb, &count, nullptr, nullptr, 0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            auto t1 = std::chrono::high_resolution_clock::now();
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+            int c = count.load();
+            std::cout << "  Async query: " << c << " rows in " << ms << " ms ("
+                      << (ms > 0 ? c * 1000 / ms : 0) << " rows/s)" << std::endl;
+            pass(c == N ? "10b: Async query passed" : "10b: Async query count mismatch");
+            sym_async_stop(db);
+        }
+        // 10c. 异步批量查询
+        {
+            sym_async_start(db);
+            SymQueryHandle handle = nullptr;
+            SymQueryProgress prog;
+            auto t0 = std::chrono::high_resolution_clock::now();
+            sym_async_query_batch(db, "SELECT * FROM t", &handle, &prog);
+            auto t1 = std::chrono::high_resolution_clock::now();
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+            int rows = sym_query_row_count(handle);
+            std::cout << "  Batch query: " << rows << " rows in " << ms << " ms ("
+                      << (ms > 0 ? rows * 1000 / ms : 0) << " rows/s)" << std::endl;
+            pass(rows == N ? "10c: Batch query passed" : "10c: Batch query count mismatch");
+            sym_query_free(handle);
+            sym_async_stop(db);
+        }
+        sym_db_close(db);
+        std::remove(DB_QP);
     }
 
     // ============================================================
