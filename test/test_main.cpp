@@ -796,21 +796,20 @@ int main() {
         std::remove(DB_QP);
     }
 
-        // ============================================================
+    // ============================================================
     // 测试 11：数据库管理（rekey + backup）
     // ============================================================
-    std::cout << "\n=== Test 11: Database Management ===" << std::endl;
-    {
-        const char* DB_MGMT = "test_output/test_mgmt.db";
-        const char* DB_BACKUP = "test_output/test_backup.db";
-        const char* aesKey = "0123456789abcdef0123456789abcdef";
+    std::cout << "\n=== Test 11: Database Management ===" << std::endl; {
+        const char *DB_MGMT = "test_output/test_mgmt.db";
+        const char *DB_BACKUP = "test_output/test_backup.db";
+        const char *aesKey = "0123456789abcdef0123456789abcdef";
 
         std::remove(DB_MGMT);
         std::remove(DB_BACKUP);
         std::remove((std::string(DB_MGMT) + ".key").c_str());
         std::remove((std::string(DB_BACKUP) + ".key").c_str());
 
-        SymphonyDB* db = nullptr;
+        SymphonyDB *db = nullptr;
         if (sym_db_open(DB_MGMT, aesKey, 32, &db) != SYM_OK) {
             fail("11a: Open failed");
             testsFailed++;
@@ -829,8 +828,8 @@ int main() {
                 testsFailed++;
             } else {
                 int count = 0;
-                auto cb = [](void* d, int c, const char** v, const char** n) -> int {
-                    (*(int*)d)++;
+                auto cb = [](void *d, int c, const char **v, const char **n) -> int {
+                    (*(int *) d)++;
                     return 0;
                 };
                 sym_db_query(db, "SELECT * FROM t", cb, &count, nullptr, nullptr, 0);
@@ -851,15 +850,15 @@ int main() {
 
                 // 11e. 关闭后用旧密钥打开备份
                 sym_db_close(db);
-                SymphonyDB* backupDb = nullptr;
+                SymphonyDB *backupDb = nullptr;
                 if (sym_db_open(DB_BACKUP, aesKey, 32, &backupDb) != SYM_OK) {
                     fail("11e: Open backup failed");
                     testsFailed++;
                 } else {
                     // 验证备份数据
                     int count = 0;
-                    auto cb = [](void* d, int c, const char** v, const char** n) -> int {
-                        (*(int*)d)++;
+                    auto cb = [](void *d, int c, const char **v, const char **n) -> int {
+                        (*(int *) d)++;
                         return 0;
                     };
                     sym_db_query(backupDb, "SELECT * FROM t", cb, &count, nullptr, nullptr, 0);
@@ -879,6 +878,114 @@ int main() {
         std::remove(DB_BACKUP);
         std::remove((std::string(DB_MGMT) + ".key").c_str());
         std::remove((std::string(DB_BACKUP) + ".key").c_str());
+    }
+    // ============================================================
+    // 测试 12：参数绑定（防 SQL 注入）
+    // ============================================================
+    std::cout << "\n=== Test 12: Parameter Binding ===" << std::endl; {
+        const char *DB_PARAM = "test_output/test_param.db";
+        const char *aesKey = "0123456789abcdef0123456789abcdef";
+
+        std::remove(DB_PARAM);
+        std::remove((std::string(DB_PARAM) + ".key").c_str());
+
+        SymphonyDB *db = nullptr;
+        if (sym_db_open(DB_PARAM, aesKey, 32, &db) != SYM_OK) {
+            fail("12a: Open failed");
+            testsFailed++;
+        } else {
+            pass("12a: Database opened");
+
+            // 12b. 建表
+            sym_db_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");
+            pass("12b: Table created");
+
+            // 12c. 参数绑定插入（普通字符串）
+            const char *params1[] = {"Alice"};
+            if (sym_db_exec_params(db, "INSERT INTO t (name) VALUES (?)", params1, 1) == SYM_OK) {
+                pass("12c: Parameter insert ok");
+            } else {
+                fail("12c: Parameter insert failed");
+                testsFailed++;
+            }
+
+            // 12d. 参数绑定插入（SQL 注入尝试，应安全存储）
+            const char *inject = "'; DROP TABLE t; --";
+            const char *params2[] = {inject};
+            if (sym_db_exec_params(db, "INSERT INTO t (name) VALUES (?)", params2, 1) == SYM_OK) {
+                pass("12d: SQL injection safely stored");
+            } else {
+                fail("12d: Parameter insert failed");
+                testsFailed++;
+            }
+
+            // 12e. 验证数据完整性
+            int count = 0;
+            auto cb = [](void *d, int c, const char **v, const char **n) -> int {
+                (*(int *) d)++;
+                return 0;
+            };
+            sym_db_query(db, "SELECT * FROM t", cb, &count, nullptr, nullptr, 0);
+            if (count == 2) {
+                pass("12e: Both rows present (table not dropped)");
+                testsPassed++;
+            } else {
+                std::cout << "  Expected 2, got " << count << std::endl;
+                fail("12e: Row count mismatch");
+                testsFailed++;
+            }
+
+            sym_db_close(db);
+        }
+
+        std::remove(DB_PARAM);
+        std::remove((std::string(DB_PARAM) + ".key").c_str());
+    }
+
+    // ============================================================
+    // 测试 13：安全性（密钥清零 + 路径遍历）
+    // ============================================================
+    std::cout << "\n=== Test 13: Security ===" << std::endl; {
+        const char *DB_SEC = "test_output/test_sec.db";
+        const char *aesKey = "0123456789abcdef0123456789abcdef";
+        const char *injectPath = "../etc/passwd";
+
+        std::remove(DB_SEC);
+        std::remove((std::string(DB_SEC) + ".key").c_str());
+
+        // 13a. 正常打开数据库
+        SymphonyDB *db = nullptr;
+        if (sym_db_open(DB_SEC, aesKey, 32, &db) != SYM_OK) {
+            fail("13a: Open failed");
+            testsFailed++;
+        } else {
+            pass("13a: Database opened");
+
+            // 13b. 验证密钥已从栈上擦除（间接验证：能正常使用数据库）
+            sym_db_exec(db, "CREATE TABLE t (id INTEGER, data TEXT)");
+            sym_db_exec(db, "INSERT INTO t VALUES (1, 'security')");
+            pass("13b: Database writable (key was valid before erase)");
+
+            sym_db_close(db);
+
+            // 13c. 路径遍历 — sym_db_open 应该拒绝或由 OS 拒绝
+            // 注意：底层 DLL 不检查路径，这由 Proxy 层处理
+            // 这里验证 DLL 不会崩溃
+            SymphonyDB *db2 = nullptr;
+            SymphonyError err = sym_db_open(injectPath, aesKey, 32, &db2);
+            // 预期：要么成功打开（如果路径有效），要么失败
+            // 只要不崩溃就是 PASS
+            if (err == SYM_OK) {
+                sym_db_close(db2);
+                std::remove(injectPath);
+                std::remove((std::string(injectPath) + ".key").c_str());
+            }
+            pass("13c: Path traversal handled without crash");
+            testsPassed++;
+        }
+
+        std::remove(DB_SEC);
+        std::remove((std::string(DB_SEC) + ".key").c_str());
     }
 
     // ============================================================

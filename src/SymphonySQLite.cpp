@@ -70,19 +70,6 @@ static const char* BUILTIN_SCHEMA = R"SQL(
 )SQL";
 
 // ============================================================
-// 内部结构
-// ============================================================
-// struct SymphonyDB {
-//     sqlite3* handle;
-//     std::string lastError;
-//     std::mutex mutex;
-//     std::string filePath;
-//     AsyncWriteQueue* asyncQueue;
-//
-//     SymphonyDB() : handle(nullptr), asyncQueue(nullptr) {}
-// };
-
-// ============================================================
 // 工具函数
 // ============================================================
 
@@ -196,6 +183,12 @@ static bool writeEncryptedKeyToFile(const char* dbPath,
     fwrite(FILE_MAGIC_END, 1, 4, f);
     fwrite(cipher, 1, cipherLen, f);
     fclose(f);
+
+#ifdef _WIN32
+    // 设为隐藏属性，增加访问门槛
+    SetFileAttributesA(keyPath.c_str(), FILE_ATTRIBUTE_HIDDEN);
+#endif
+
     return true;
 }
 
@@ -470,6 +463,10 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_encrypted(
 
     writeEncryptedKeyToFile(path, encryptedKey, encryptedLen);
     free(encryptedKey);
+
+    // 擦除栈上的密钥明文
+    memset(aesKey, 0, AES_KEY_SIZE);
+
     db->keyMode = 1;
     db->storageDir = storageDir;
     *outDB = db;
@@ -508,7 +505,10 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_encrypted(
     free(encryptedKey);
 
     if (!decOk || aesKeyLen != AES_KEY_SIZE) {
-        if (aesKey) free(aesKey);
+        if (aesKey) {
+            memset(aesKey, 0, aesKeyLen);
+            free(aesKey);
+        }
         return SYM_ERR_KEY;
     }
 
@@ -518,12 +518,16 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_encrypted(
     int rc = sqlite3_open(path, &db->handle);
     if (rc != SQLITE_OK) {
         db->lastError = sqlite3_errmsg(db->handle);
+        memset(aesKey, 0, aesKeyLen);
         free(aesKey);
         delete db;
         return SYM_ERR_OPEN;
     }
 
     rc = sqlite3_key(db->handle, aesKey, (int)aesKeyLen);
+
+    // 擦除堆上的密钥明文
+    memset(aesKey, 0, aesKeyLen);
     free(aesKey);
 
     if (rc != SQLITE_OK) {
@@ -625,6 +629,10 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_builtin(
 
     writeEncryptedKeyToFile(path, encryptedKey, encryptedLen);
     free(encryptedKey);
+
+    // 擦除栈上的密钥明文
+    memset(aesKey, 0, AES_KEY_SIZE);
+
     db->keyMode = 2;
     *outDB = db;
     return SYM_OK;
@@ -656,7 +664,10 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin(
     free(encryptedKey);
 
     if (!decOk || aesKeyLen != AES_KEY_SIZE) {
-        if (aesKey) free(aesKey);
+        if (aesKey) {
+            memset(aesKey, 0, aesKeyLen);
+            free(aesKey);
+        }
         return SYM_ERR_KEY;
     }
 
@@ -666,12 +677,16 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin(
     int rc = sqlite3_open(path, &db->handle);
     if (rc != SQLITE_OK) {
         db->lastError = sqlite3_errmsg(db->handle);
+        memset(aesKey, 0, aesKeyLen);
         free(aesKey);
         delete db;
         return SYM_ERR_OPEN;
     }
 
     rc = sqlite3_key(db->handle, aesKey, (int)aesKeyLen);
+
+    // 擦除堆上的密钥明文
+    memset(aesKey, 0, aesKeyLen);
     free(aesKey);
 
     if (rc != SQLITE_OK) {
@@ -728,7 +743,10 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin_with_key(
     free(encryptedKey);
 
     if (!decOk || aesKeyLen != AES_KEY_SIZE) {
-        if (aesKey) free(aesKey);
+        if (aesKey) {
+            memset(aesKey, 0, aesKeyLen);
+            free(aesKey);
+        }
         return SYM_ERR_KEY;
     }
 
@@ -738,12 +756,16 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin_with_key(
     int rc = sqlite3_open(path, &db->handle);
     if (rc != SQLITE_OK) {
         db->lastError = sqlite3_errmsg(db->handle);
+        memset(aesKey, 0, aesKeyLen);
         free(aesKey);
         delete db;
         return SYM_ERR_OPEN;
     }
 
     rc = sqlite3_key(db->handle, aesKey, (int)aesKeyLen);
+
+    // 擦除堆上的密钥明文
+    memset(aesKey, 0, aesKeyLen);
     free(aesKey);
 
     if (rc != SQLITE_OK) {
@@ -796,6 +818,36 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec(
     return SYM_OK;
 }
 
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_params(
+    SymphonyDB* db,
+    const char* sql,
+    const char** params,
+    int paramCount)
+{
+    if (!db || !db->handle || !sql) return SYM_ERR_INTERNAL;
+
+    sqlite3_stmt* stmt = nullptr;
+    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &stmt, nullptr);
+    if (rc != SQLITE_OK) {
+        db->lastError = sqlite3_errmsg(db->handle);
+        return SYM_ERR_SQL;
+    }
+
+    for (int i = 0; i < paramCount; i++) {
+        sqlite3_bind_text(stmt, i + 1, params[i] ? params[i] : "", -1, SQLITE_TRANSIENT);
+    }
+
+    rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+
+    if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
+        db->lastError = sqlite3_errmsg(db->handle);
+        return SYM_ERR_SQL;
+    }
+
+    return SYM_OK;
+}
+
 // ============================================================
 // Schema API
 // ============================================================
@@ -823,7 +875,9 @@ SYMPHONYSQLITE_EXPORT int sym_db_get_schema_version(SymphonyDB* db) {
     return version;
 }
 
-
+// ============================================================
+// 内部查询引擎
+// ============================================================
 
 static SymphonyError executeQuery(
     sqlite3* handle,
@@ -837,7 +891,6 @@ static SymphonyError executeQuery(
     if (!handle || !sql) return SYM_ERR_INTERNAL;
     if (progressInterval <= 0) progressInterval = 100;
 
-    // 1. 先查总行数
     int totalRows = -1;
     char* countSql = nullptr;
     if (strstr(sql, "SELECT") == sql || strstr(sql, "select") == sql) {
@@ -860,7 +913,6 @@ static SymphonyError executeQuery(
         outProgress->errorCode = 0;
     }
 
-    // 2. 执行实际查询
     sqlite3_stmt* stmt = nullptr;
     int rc = sqlite3_prepare_v2(handle, sql, -1, &stmt, nullptr);
     if (rc != SQLITE_OK) {
@@ -874,7 +926,6 @@ static SymphonyError executeQuery(
     int colCount = sqlite3_column_count(stmt);
     int currentRow = 0;
 
-    // 如果输出句柄，准备结果容器
     QueryResult* result = nullptr;
     if (outHandle) {
         result = new QueryResult();
@@ -887,7 +938,6 @@ static SymphonyError executeQuery(
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         currentRow++;
 
-        // 收集结果（句柄模式）
         if (result) {
             std::vector<std::string> row;
             for (int i = 0; i < colCount; i++) {
@@ -897,7 +947,6 @@ static SymphonyError executeQuery(
             result->data.push_back(std::move(row));
         }
 
-        // 行回调（A/B 模式）
         if (rowCallback) {
             std::vector<const char*> values(colCount);
             std::vector<const char*> names(colCount);
@@ -906,17 +955,14 @@ static SymphonyError executeQuery(
                 names[i] = sqlite3_column_name(stmt, i);
             }
             if (rowCallback(rowUserData, colCount, values.data(), names.data()) != 0) {
-                // 调用者要求停止
                 break;
             }
         }
 
-        // 进度回调
         if (progCallback && (currentRow % progressInterval == 0)) {
             progCallback(currentRow, totalRows, progUserData);
         }
 
-        // 更新进度结构体
         if (outProgress) {
             outProgress->currentRow = currentRow;
         }
@@ -924,19 +970,16 @@ static SymphonyError executeQuery(
 
     sqlite3_finalize(stmt);
 
-    // 完成
     if (outProgress) {
         outProgress->currentRow = currentRow;
         outProgress->finished = (rc == SQLITE_DONE) ? 1 : -1;
         outProgress->errorCode = outProgress->finished == -1 ? rc : 0;
     }
 
-    // 最终进度回调
     if (progCallback) {
         progCallback(currentRow, totalRows, progUserData);
     }
 
-    // 输出句柄
     if (outHandle && result) {
         result->rowCount = currentRow;
         *outHandle = result;
@@ -1056,7 +1099,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query_batch(
     db->reader->resultHandle = nullptr;
 
     std::thread t(batchReaderFunc, db, sqlCopy);
-    t.join();  // 等待查询完成
+    t.join();
 
     *outHandle = db->reader->resultHandle;
 
@@ -1115,8 +1158,6 @@ SYMPHONYSQLITE_EXPORT SymQueryProgress sym_query_progress(SymphonyDB* db) {
     p.errorCode = db->reader->progressErrorCode;
     return p;
 }
-
-
 
 // ============================================================
 // 错误信息
@@ -1233,7 +1274,6 @@ SYMPHONYSQLITE_EXPORT int sym_has_simd(void) {
 #endif
 }
 
-
 // ============================================================
 // mmap 控制
 // ============================================================
@@ -1267,6 +1307,9 @@ SYMPHONYSQLITE_EXPORT int64_t sym_db_get_mmap_size(SymphonyDB* db) {
     return size;
 }
 
+// ============================================================
+// Reader 连接
+// ============================================================
 
 static bool openReaderConnection(SymphonyDB* db) {
     if (!db || !db->reader) return false;
@@ -1278,13 +1321,11 @@ static bool openReaderConnection(SymphonyDB* db) {
     bool gotKey = false;
 
     if (db->keyMode == 0) {
-        // 简单模式：直接用存的明文密钥
         if (db->aesKeyPlain.size() >= 32) {
             memcpy(aesKey, db->aesKeyPlain.data(), 32);
             gotKey = true;
         }
     } else if (db->keyMode == 1) {
-        // 本地 RSA：读 .key 文件 + PEM 私钥解密
         unsigned char* encryptedKey = nullptr;
         size_t encryptedLen = 0;
         if (readEncryptedKeyFromFile(db->filePath.c_str(), &encryptedKey, &encryptedLen)) {
@@ -1304,7 +1345,6 @@ static bool openReaderConnection(SymphonyDB* db) {
             free(encryptedKey);
         }
     } else if (db->keyMode == 2) {
-        // 内置 RSA：读 .key 文件 + BUILTIN_PRIVATE_KEY 解密
         unsigned char* encryptedKey = nullptr;
         size_t encryptedLen = 0;
         if (readEncryptedKeyFromFile(db->filePath.c_str(), &encryptedKey, &encryptedLen)) {
@@ -1328,6 +1368,8 @@ static bool openReaderConnection(SymphonyDB* db) {
     }
 
     rc = sqlite3_key(db->reader->handle, aesKey, 32);
+    memset(aesKey, 0, 32);
+
     if (rc != SQLITE_OK) {
         sqlite3_close(db->reader->handle);
         db->reader->handle = nullptr;
@@ -1336,9 +1378,6 @@ static bool openReaderConnection(SymphonyDB* db) {
 
     return true;
 }
-
-
-
 
 // ============================================================
 // 数据库管理
@@ -1351,7 +1390,6 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_rekey(
 {
     if (!db || !db->handle || !newAesKey || keyLen <= 0) return SYM_ERR_INTERNAL;
 
-    // 先 checkpoint，确保 WAL 写回主文件
     sqlite3_exec(db->handle, "PRAGMA wal_checkpoint(TRUNCATE)", nullptr, nullptr, nullptr);
 
     int rc = sqlite3_rekey(db->handle, newAesKey, keyLen);
@@ -1366,7 +1404,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_rekey(
         db->lastError = errMsg ? errMsg : "Rekey verification failed";
         sqlite3_free(errMsg);
         return SYM_ERR_KEY;
-                     }
+    }
 
     return SYM_OK;
 }
@@ -1377,10 +1415,8 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_backup(
 {
     if (!db || !db->handle || !backupPath) return SYM_ERR_INTERNAL;
 
-    // WAL checkpoint
     sqlite3_exec(db->handle, "PRAGMA wal_checkpoint(TRUNCATE)", nullptr, nullptr, nullptr);
 
-    // 复制文件
     std::ifstream src(db->filePath, std::ios::binary);
     std::ofstream dst(backupPath, std::ios::binary);
     if (!src || !dst) {

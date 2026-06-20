@@ -22,14 +22,14 @@ extern "C" {
  * @brief 库所有操作的错误码
  */
 typedef enum {
-    SYM_OK = 0,              /**< 操作成功 */
-    SYM_ERR_OPEN = 1,        /**< 数据库打开失败（路径无效、权限不足等） */
-    SYM_ERR_KEY = 2,         /**< 密钥错误或密钥格式无效 */
-    SYM_ERR_ENCRYPT = 3,     /**< 加密/解密过程失败 */
-    SYM_ERR_SQL = 4,         /**< SQL 执行错误 */
-    SYM_ERR_BUSY = 5,        /**< 数据库忙（被其他连接锁定） */
-    SYM_ERR_NOT_FOUND = 6,   /**< 请求的资源不存在 */
-    SYM_ERR_INTERNAL = 99    /**< 内部错误（内存不足等） */
+    SYM_OK = 0, /**< 操作成功 */
+    SYM_ERR_OPEN = 1, /**< 数据库打开失败（路径无效、权限不足等） */
+    SYM_ERR_KEY = 2, /**< 密钥错误或密钥格式无效 */
+    SYM_ERR_ENCRYPT = 3, /**< 加密/解密过程失败 */
+    SYM_ERR_SQL = 4, /**< SQL 执行错误 */
+    SYM_ERR_BUSY = 5, /**< 数据库忙（被其他连接锁定） */
+    SYM_ERR_NOT_FOUND = 6, /**< 请求的资源不存在 */
+    SYM_ERR_INTERNAL = 99 /**< 内部错误（内存不足等） */
 } SymphonyError;
 
 // ============================================================
@@ -195,6 +195,31 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin(
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec(
     SymphonyDB *db,
     const char *sql
+);
+
+/**
+ * @brief 带参数绑定的 SQL 执行（防 SQL 注入）
+ *
+ * 使用 SQLite 原生的参数绑定机制，将参数安全地传递到 SQL 语句中。
+ * 参数通过 `?` 占位符按顺序绑定，全部作为 TEXT 类型处理。
+ *
+ * 示例：
+ * @code
+ * const char* params[] = {"Alice", "25"};
+ * sym_db_exec_params(db, "INSERT INTO t (name, age) VALUES (?, ?)", params, 2);
+ * @endcode
+ *
+ * @param db 数据库句柄
+ * @param sql SQL 语句，包含 `?` 占位符（UTF-8 编码）
+ * @param params 参数值数组（长度 paramCount），全部作为 TEXT 绑定
+ * @param paramCount 参数个数
+ * @return SYM_OK 成功，其他错误码见 SymphonyError
+ */
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_params(
+    SymphonyDB *db,
+    const char *sql,
+    const char **params,
+    int paramCount
 );
 
 // ============================================================
@@ -383,10 +408,10 @@ typedef void *SymQueryHandle;
  * @brief 查询进度信息
  */
 typedef struct {
-    int currentRow;   /**< 当前已处理行数 */
-    int totalRows;    /**< 总行数（-1 表示未知） */
-    int finished;     /**< 0=进行中, 1=完成, -1=出错 */
-    int errorCode;    /**< 错误码（finished == -1 时有效） */
+    int currentRow; /**< 当前已处理行数 */
+    int totalRows; /**< 总行数（-1 表示未知） */
+    int finished; /**< 0=进行中, 1=完成, -1=出错 */
+    int errorCode; /**< 错误码（finished == -1 时有效） */
 } SymQueryProgress;
 
 /**
