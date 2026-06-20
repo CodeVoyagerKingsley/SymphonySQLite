@@ -4,32 +4,35 @@
 
 ---
 
- ## Key Features
+## Key Features
 
- - 🔐 **AES-256-CBC Transparent Encryption** + **RSA-4096 Key Protection**
-   - Three key modes: Plaintext / Local PEM / Built-in Key Pair
-   - External RSA private key support
- - ⚡ **Asynchronous Lock-Free Write Queue** — Non-blocking, 28x faster
- - 📦 **Batch Buffer Pool** — Automatic small-write merging, 143x faster
- - 📖 **Full CRUD** — Insert/Update/Delete + 3 query modes (Sync / Async Row-by-Row / Async Batch)
- - 📊 **Query Progress** — Pollable progress struct, QML/UI friendly
- - 🚀 **SIMD Acceleration** — SSE4.2 / AVX2
- - 🗺️ **mmap I/O** — Configurable memory-mapped I/O
- - 🧵 **Pure C ABI** — 29 exported functions, callable from any language
- - ✅ **34 Tests** — All passing
+- 🔐 **AES-256-CBC Transparent Encryption** + **RSA-4096 Key Protection**
+  - Three key modes: Plaintext / Local PEM / Built-in Key Pair
+  - External RSA private key support
+- 🛡️ **Security Hardening** — Key zeroing, `.key` file hiding, path traversal blocking, error message sanitization
+- 🔒 **Parameter Binding** — `sym_db_exec_params` for SQL injection prevention
+- ⚡ **Asynchronous Lock-Free Write Queue** — Non-blocking, 28x faster
+- 📦 **Batch Buffer Pool** — Automatic small-write merging, 150x faster
+- 📖 **Full CRUD** — Insert/Update/Delete + 3 query modes (Sync / Async Row-by-Row / Async Batch)
+- 📊 **Query Progress** — Pollable progress struct, QML/UI friendly
+- 🚀 **SIMD Acceleration** — SSE4.2 / AVX2
+- 🗺️ **mmap I/O** — Configurable memory-mapped I/O
+- 🔄 **Database Management** — Online backup, key rekeying
+- 🧵 **Pure C ABI** — 30 exported functions, callable from any language
+- ✅ **38 Tests** — All passing
 
- ## Performance
+## Performance
 
- 10,000 rows write/query benchmark (Windows 10, MSVC 2022, Release /MT):
+10,000 rows write/query benchmark (Windows 10, MSVC 2022, Release /MT):
 
- | Mode             | Time      | Throughput    | vs Sync  |
- | ---------------- | --------- | ------------- | -------- |
- | Sync Write       | 6009 ms   | 81 KB/s       | Baseline |
- | Async Write      | 244 ms    | 2.0 MB/s      | 24x      |
- | **Buffer Write** | **42 ms** | **11.6 MB/s** | **143x** |
- | Sync Query       | 2 ms      | 244 MB/s      | —        |
- | Async Query      | 214 ms    | 2.3 MB/s      | —        |
- | Batch Query      | 3 ms      | 162 MB/s      | —        |
+| Mode             | Time       | Throughput  | vs Sync  |
+| ---------------- | ---------- | ----------- | -------- |
+| Sync Write       | ~6000 ms   | 81 KB/s     | Baseline |
+| Async Write      | ~210 ms    | 2.3 MB/s    | 28x      |
+| **Buffer Write** | **~40 ms** | **12 MB/s** | **150x** |
+| Sync Query       | ~2 ms      | 244 MB/s    | —        |
+| Async Query      | ~210 ms    | 2.3 MB/s    | —        |
+| Batch Query      | ~3 ms      | 163 MB/s    | —        |
 
 ---
 
