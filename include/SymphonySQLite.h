@@ -463,6 +463,19 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_query(
     int progressInterval
 );
 
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_query_params(
+    SymphonyDB *db,
+    const char *sql,
+    const char **params,
+    int paramCount,
+    SymRowCallback rowCallback,
+    void *rowUserData,
+    SymProgressCallback progCallback,
+    void *progUserData,
+    int progressInterval
+);
+
+
 /**
  * @brief 异步逐条查询（后台线程，逐行回调）
  *

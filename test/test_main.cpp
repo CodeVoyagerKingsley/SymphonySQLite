@@ -989,6 +989,154 @@ int main() {
     }
 
     // ============================================================
+    // 测试 14：查询参数绑定
+    // ============================================================
+    std::cout << "\n=== Test 14: Query Parameter Binding ===" << std::endl; {
+        const char *DB_QP = "test_output/test_qparam.db";
+        const char *aesKey = "0123456789abcdef0123456789abcdef";
+
+        std::remove(DB_QP);
+        std::remove((std::string(DB_QP) + ".key").c_str());
+
+        SymphonyDB *db = nullptr;
+        if (sym_db_open(DB_QP, aesKey, 32, &db) != SYM_OK) {
+            fail("14a: Open failed");
+            testsFailed++;
+        } else {
+            pass("14a: Database opened");
+
+            sym_db_exec(db, "CREATE TABLE t (id INTEGER, name TEXT)");
+            sym_db_exec(db, "INSERT INTO t VALUES (1, 'Alice')");
+            sym_db_exec(db, "INSERT INTO t VALUES (2, 'Bob')");
+            sym_db_exec(db, "INSERT INTO t VALUES (3, 'Carol')");
+            pass("14b: Data inserted");
+
+            // 参数查询
+            int count = 0;
+            auto cb = [](void *d, int c, const char **v, const char **n) -> int {
+                (*(int *) d)++;
+                return 0;
+            };
+            const char *params[] = {"Bob"};
+            sym_db_query_params(db, "SELECT * FROM t WHERE name = ?", params, 1, cb, &count, nullptr, nullptr, 0);
+            if (count == 1) {
+                pass("14c: Parameter query returned 1 row");
+            } else {
+                fail("14c: Parameter query failed");
+                testsFailed++;
+            }
+
+            // SQL 注入测试
+            count = 0;
+            const char *injectParams[] = {"' OR 1=1 --"};
+            sym_db_query_params(db, "SELECT * FROM t WHERE name = ?", injectParams, 1, cb, &count, nullptr, nullptr, 0);
+            if (count == 0) {
+                pass("14d: SQL injection blocked");
+                testsPassed++;
+            } else {
+                fail("14d: SQL injection should return 0 rows");
+                testsFailed++;
+            }
+
+            sym_db_close(db);
+        }
+
+        std::remove(DB_QP);
+        std::remove((std::string(DB_QP) + ".key").c_str());
+    }
+
+    // ============================================================
+    // 测试 15：多线程并发安全
+    // ============================================================
+    std::cout << "\n=== Test 15: Multithread Stress ===" << std::endl; {
+        const char *DB_MT = "test_output/test_mt.db";
+        const char *aesKey = "0123456789abcdef0123456789abcdef";
+        const int THREADS = 8;
+        const int OPS_PER_THREAD = 500;
+
+        std::remove(DB_MT);
+        std::remove((std::string(DB_MT) + ".key").c_str());
+
+        SymphonyDB *db = nullptr;
+        if (sym_db_open(DB_MT, aesKey, 32, &db) != SYM_OK) {
+            fail("15a: Open failed");
+            testsFailed++;
+        } else {
+            pass("15a: Database opened");
+            sym_db_exec(db, "CREATE TABLE t (id INTEGER, data TEXT)");
+            sym_async_start(db);
+            sym_buffer_start(db, 64);
+
+            std::atomic<int> totalOps{0};
+            std::atomic<int> errors{0};
+            std::vector<std::thread> threads;
+
+            auto t0 = std::chrono::high_resolution_clock::now();
+
+            for (int t = 0; t < THREADS; t++) {
+                threads.emplace_back([&, t]() {
+                    for (int i = 0; i < OPS_PER_THREAD; i++) {
+                        char sql[128];
+                        snprintf(sql, sizeof(sql), "INSERT INTO t VALUES (%d, 't%d')", t * 10000 + i, t);
+                        if (sym_buffer_write(db, sql) == SYM_OK) {
+                            totalOps.fetch_add(1);
+                        } else {
+                            errors.fetch_add(1);
+                        }
+                    }
+                });
+            }
+
+            for (auto &th: threads) th.join();
+
+            sym_buffer_flush(db);
+            while (sym_async_pending(db) > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+
+            auto t1 = std::chrono::high_resolution_clock::now();
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+
+            int total = totalOps.load();
+            int errCount = errors.load();
+            std::cout << "  " << THREADS << " threads x " << OPS_PER_THREAD << " ops = "
+                    << total << " writes, " << errCount << " errors, " << ms << " ms ("
+                    << (ms > 0 ? total * 1000 / ms : 0) << " ops/s)" << std::endl;
+
+            if (errCount == 0) {
+                pass("15b: Zero errors under concurrent writes");
+            } else {
+                fail("15b: Errors detected");
+                testsFailed++;
+            }
+
+            sym_buffer_stop(db);
+            sym_async_stop(db);
+
+            // 验证数据完整性
+            int count = 0;
+            auto cb = [](void *d, int c, const char **v, const char **n) -> int {
+                (*(int *) d)++;
+                return 0;
+            };
+            sym_db_query(db, "SELECT * FROM t", cb, &count, nullptr, nullptr, 0);
+            if (count == total) {
+                pass("15c: Data integrity verified");
+                testsPassed++;
+            } else {
+                std::cout << "  Expected " << total << ", got " << count << std::endl;
+                fail("15c: Data mismatch");
+                testsFailed++;
+            }
+
+            sym_db_close(db);
+        }
+
+        std::remove(DB_MT);
+        std::remove((std::string(DB_MT) + ".key").c_str());
+    }
+
+    // ============================================================
     // 结果汇总
     // ============================================================
     std::cout << "\n========================================" << std::endl;

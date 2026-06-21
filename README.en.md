@@ -18,8 +18,8 @@
 - 🚀 **SIMD Acceleration** — SSE4.2 / AVX2
 - 🗺️ **mmap I/O** — Configurable memory-mapped I/O
 - 🔄 **Database Management** — Online backup, key rekeying
-- 🧵 **Pure C ABI** — 30 exported functions, callable from any language
-- ✅ **38 Tests** — All passing
+- 🧵 **Pure C ABI** — 31 exported functions, callable from any language
+- ✅ **42 Tests** — All passing
 
 ## Performance
 
