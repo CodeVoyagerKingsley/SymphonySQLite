@@ -8,6 +8,7 @@
 #include "SymphonyInternal.h"
 #include "BufferPool.h"
 #include "InternalUtils.h"
+#include "builtin_keys_loader.h"
 
 #include <cstring>
 #include <string>
@@ -572,7 +573,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_builtin(
 {
     if (!path || !outDB) return SYM_ERR_INTERNAL;
 
-    if (strstr(BUILTIN_PUBLIC_KEY, "PLACEHOLDER") != nullptr) {
+    if (strstr(loadBuiltinPublicKey().c_str(), "PLACEHOLDER") != nullptr) {
         return SYM_ERR_ENCRYPT;
     }
 
@@ -581,7 +582,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_builtin(
 
     unsigned char* encryptedKey = nullptr;
     size_t encryptedLen = 0;
-    if (!rsaEncrypt(aesKey, AES_KEY_SIZE, BUILTIN_PUBLIC_KEY,
+    if (!rsaEncrypt(aesKey, AES_KEY_SIZE, loadBuiltinPublicKey().c_str(),
                     &encryptedKey, &encryptedLen)) {
         return SYM_ERR_ENCRYPT;
     }
@@ -647,7 +648,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin(
 {
     if (!path || !outDB) return SYM_ERR_INTERNAL;
 
-    if (strstr(BUILTIN_PRIVATE_KEY, "PLACEHOLDER") != nullptr) {
+    if (strstr(loadBuiltinPrivateKey().c_str(), "PLACEHOLDER") != nullptr) {
         return SYM_ERR_ENCRYPT;
     }
 
@@ -659,7 +660,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin(
 
     unsigned char* aesKey = nullptr;
     size_t aesKeyLen = 0;
-    bool decOk = rsaDecrypt(encryptedKey, encryptedLen, BUILTIN_PRIVATE_KEY,
+    bool decOk = rsaDecrypt(encryptedKey, encryptedLen, loadBuiltinPrivateKey().c_str(),
                             &aesKey, &aesKeyLen);
     free(encryptedKey);
 
@@ -1350,7 +1351,7 @@ static bool openReaderConnection(SymphonyDB* db) {
         if (readEncryptedKeyFromFile(db->filePath.c_str(), &encryptedKey, &encryptedLen)) {
             unsigned char* outKey = nullptr;
             size_t outLen = 0;
-            if (rsaDecrypt(encryptedKey, encryptedLen, BUILTIN_PRIVATE_KEY, &outKey, &outLen)) {
+            if (rsaDecrypt(encryptedKey, encryptedLen, loadBuiltinPrivateKey().c_str(), &outKey, &outLen)) {
                 if (outLen == 32) {
                     memcpy(aesKey, outKey, 32);
                     gotKey = true;
