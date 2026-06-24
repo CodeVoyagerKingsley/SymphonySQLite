@@ -44,7 +44,12 @@ extern "C" {
 static const char *FILE_MAGIC_START = "SYMK";
 static const char *FILE_MAGIC_END = "SYME";
 static const int AES_KEY_SIZE = 32;
-
+// XOR 混淆/还原（对称操作）
+static void xorObfuscate(unsigned char* data, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        data[i] ^= 0xAA;
+    }
+}
 // ============================================================
 // 内部查询引擎（三个接口共用）
 // ============================================================
@@ -179,18 +184,22 @@ static std::string readFile(const char *path) {
 }
 
 // 将加密的 AES 密钥写入 .key 文件
-static bool writeEncryptedKeyToFile(const char *dbPath,
-                                    const unsigned char *cipher, size_t cipherLen) {
+static bool writeEncryptedKeyToFile(const char* dbPath,
+                                     const unsigned char* cipher, size_t cipherLen) {
     std::string keyPath = std::string(dbPath) + ".key";
-    FILE *f = fopen(keyPath.c_str(), "wb");
+
+    // XOR 混淆
+    std::vector<unsigned char> obfuscated(cipher, cipher + cipherLen);
+    xorObfuscate(obfuscated.data(), obfuscated.size());
+
+    FILE* f = fopen(keyPath.c_str(), "wb");
     if (!f) return false;
     fwrite(FILE_MAGIC_START, 1, 4, f);
     fwrite(FILE_MAGIC_END, 1, 4, f);
-    fwrite(cipher, 1, cipherLen, f);
+    fwrite(obfuscated.data(), 1, obfuscated.size(), f);
     fclose(f);
 
 #ifdef _WIN32
-    // 设为隐藏属性，增加访问门槛
     SetFileAttributesA(keyPath.c_str(), FILE_ATTRIBUTE_HIDDEN);
 #endif
 
@@ -198,41 +207,33 @@ static bool writeEncryptedKeyToFile(const char *dbPath,
 }
 
 // 从 .key 文件读取加密的 AES 密钥
-static bool readEncryptedKeyFromFile(const char *dbPath,
-                                     unsigned char **outCipher, size_t *outLen) {
+static bool readEncryptedKeyFromFile(const char* dbPath,
+                                      unsigned char** outCipher, size_t* outLen) {
     std::string keyPath = std::string(dbPath) + ".key";
-    FILE *f = fopen(keyPath.c_str(), "rb");
+    FILE* f = fopen(keyPath.c_str(), "rb");
     if (!f) return false;
 
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
-    if (size < 8) {
-        fclose(f);
-        return false;
-    }
+    if (size < 8) { fclose(f); return false; }
 
     fseek(f, 0, SEEK_SET);
     char magic[4];
     fread(magic, 1, 4, f);
-    if (memcmp(magic, FILE_MAGIC_START, 4) != 0) {
-        fclose(f);
-        return false;
-    }
+    if (memcmp(magic, FILE_MAGIC_START, 4) != 0) { fclose(f); return false; }
     fread(magic, 1, 4, f);
-    if (memcmp(magic, FILE_MAGIC_END, 4) != 0) {
-        fclose(f);
-        return false;
-    }
+    if (memcmp(magic, FILE_MAGIC_END, 4) != 0) { fclose(f); return false; }
 
     size_t cipherLen = size - 8;
-    *outCipher = (unsigned char *) malloc(cipherLen);
-    if (!*outCipher) {
-        fclose(f);
-        return false;
-    }
+    *outCipher = (unsigned char*)malloc(cipherLen);
+    if (!*outCipher) { fclose(f); return false; }
     fread(*outCipher, 1, cipherLen, f);
-    *outLen = cipherLen;
     fclose(f);
+
+    // XOR 还原
+    xorObfuscate(*outCipher, cipherLen);
+
+    *outLen = cipherLen;
     return true;
 }
 
@@ -493,6 +494,75 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_encrypted(
     return SYM_OK;
 }
 
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_with_pem(
+    const char* path,
+    const char* publicKeyPEM,
+    const char* privateKeyPEM,
+    SymphonyDB** outDB)
+{
+    if (!path || !publicKeyPEM || !privateKeyPEM || !outDB) return SYM_ERR_INTERNAL;
+
+    unsigned char aesKey[AES_KEY_SIZE];
+    if (!generateRandomAESKey(aesKey, AES_KEY_SIZE)) return SYM_ERR_ENCRYPT;
+
+    unsigned char* encryptedKey = nullptr;
+    size_t encryptedLen = 0;
+    if (!rsaEncrypt(aesKey, AES_KEY_SIZE, publicKeyPEM, &encryptedKey, &encryptedLen)) {
+        return SYM_ERR_ENCRYPT;
+    }
+
+    auto* db = new SymphonyDB();
+    db->filePath = path;
+
+    int rc = sqlite3_open(path, &db->handle);
+    if (rc != SQLITE_OK) {
+        db->lastError = sqlite3_errmsg(db->handle);
+        free(encryptedKey);
+        delete db;
+        return SYM_ERR_OPEN;
+    }
+
+    rc = sqlite3_key(db->handle, aesKey, AES_KEY_SIZE);
+    if (rc != SQLITE_OK) {
+        db->lastError = sqlite3_errmsg(db->handle);
+        free(encryptedKey);
+        sqlite3_close(db->handle);
+        delete db;
+        return SYM_ERR_KEY;
+    }
+
+    char* errMsg = nullptr;
+    if (sqlite3_exec(db->handle, "CREATE TABLE IF NOT EXISTS _sym_verify (id INTEGER)",
+                     nullptr, nullptr, &errMsg) != SQLITE_OK) {
+        db->lastError = errMsg ? errMsg : "Key verification failed";
+        sqlite3_free(errMsg);
+        free(encryptedKey);
+        sqlite3_close(db->handle);
+        delete db;
+        return SYM_ERR_KEY;
+                     }
+    sqlite3_exec(db->handle, "DROP TABLE IF EXISTS _sym_verify", nullptr, nullptr, nullptr);
+
+    SymphonyError schemaErr = applySchema(db);
+    if (schemaErr != SYM_OK) {
+        free(encryptedKey);
+        sqlite3_close(db->handle);
+        delete db;
+        return schemaErr;
+    }
+
+    writeEncryptedKeyToFile(path, encryptedKey, encryptedLen);
+    free(encryptedKey);
+
+    memset(aesKey, 0, AES_KEY_SIZE);
+
+    db->keyMode = 3;
+    db->externalPrivateKeyPEM = privateKeyPEM;
+    *outDB = db;
+    return SYM_OK;
+}
+
+
 // ============================================================
 // RSA 保护模式：打开（本地密钥）
 // ============================================================
@@ -581,6 +651,77 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_encrypted(
     *outDB = db;
     return SYM_OK;
 }
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_with_pem(
+    const char* path,
+    const char* privateKeyPEM,
+    SymphonyDB** outDB)
+{
+    if (!path || !privateKeyPEM || !outDB) return SYM_ERR_INTERNAL;
+
+    unsigned char* encryptedKey = nullptr;
+    size_t encryptedLen = 0;
+    if (!readEncryptedKeyFromFile(path, &encryptedKey, &encryptedLen)) {
+        return SYM_ERR_NOT_FOUND;
+    }
+
+    unsigned char* aesKey = nullptr;
+    size_t aesKeyLen = 0;
+    bool decOk = rsaDecrypt(encryptedKey, encryptedLen, privateKeyPEM, &aesKey, &aesKeyLen);
+    free(encryptedKey);
+
+    if (!decOk || aesKeyLen != AES_KEY_SIZE) {
+        if (aesKey) { memset(aesKey, 0, aesKeyLen); free(aesKey); }
+        return SYM_ERR_KEY;
+    }
+
+    auto* db = new SymphonyDB();
+    db->filePath = path;
+
+    int rc = sqlite3_open(path, &db->handle);
+    if (rc != SQLITE_OK) {
+        db->lastError = sqlite3_errmsg(db->handle);
+        memset(aesKey, 0, aesKeyLen); free(aesKey);
+        delete db;
+        return SYM_ERR_OPEN;
+    }
+
+    rc = sqlite3_key(db->handle, aesKey, (int)aesKeyLen);
+    memset(aesKey, 0, aesKeyLen); free(aesKey);
+
+    if (rc != SQLITE_OK) {
+        db->lastError = sqlite3_errmsg(db->handle);
+        sqlite3_close(db->handle);
+        delete db;
+        return SYM_ERR_KEY;
+    }
+
+    char* errMsg = nullptr;
+    if (sqlite3_exec(db->handle, "CREATE TABLE IF NOT EXISTS _sym_verify (id INTEGER)",
+                     nullptr, nullptr, &errMsg) != SQLITE_OK) {
+        db->lastError = errMsg ? errMsg : "Key verification failed";
+        sqlite3_free(errMsg);
+        sqlite3_close(db->handle);
+        delete db;
+        return SYM_ERR_KEY;
+    }
+    sqlite3_exec(db->handle, "DROP TABLE IF EXISTS _sym_verify", nullptr, nullptr, nullptr);
+
+    SymphonyError schemaErr = applySchema(db);
+    if (schemaErr != SYM_OK) {
+        sqlite3_close(db->handle);
+        delete db;
+        return schemaErr;
+    }
+
+    sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
+
+    db->keyMode = 3;
+    db->externalPrivateKeyPEM = privateKeyPEM;
+    *outDB = db;
+    return SYM_OK;
+}
+
 
 // ============================================================
 // 硬编码 RSA 模式：创建
@@ -1438,6 +1579,23 @@ static bool openReaderConnection(SymphonyDB *db) {
                 free(outKey);
             }
             free(encryptedKey);
+        }
+    } else if (db->keyMode == 3) {
+        if (!db->externalPrivateKeyPEM.empty()) {
+            unsigned char* encryptedKey = nullptr;
+            size_t encryptedLen = 0;
+            if (readEncryptedKeyFromFile(db->filePath.c_str(), &encryptedKey, &encryptedLen)) {
+                unsigned char* outKey = nullptr;
+                size_t outLen = 0;
+                if (rsaDecrypt(encryptedKey, encryptedLen, db->externalPrivateKeyPEM.c_str(), &outKey, &outLen)) {
+                    if (outLen == 32) {
+                        memcpy(aesKey, outKey, 32);
+                        gotKey = true;
+                    }
+                    free(outKey);
+                }
+                free(encryptedKey);
+            }
         }
     }
 

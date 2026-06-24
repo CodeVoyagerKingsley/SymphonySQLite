@@ -45,7 +45,7 @@ struct SymphonyDB {
     int keyMode;
     std::string storageDir;
     std::string aesKeyPlain;
-
+    std::string externalPrivateKeyPEM;
     SymphonyDB() : handle(nullptr), asyncQueue(nullptr), bufferPool(nullptr),
                    reader(nullptr), keyMode(-1) {}
 };

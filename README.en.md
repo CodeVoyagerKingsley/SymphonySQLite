@@ -9,7 +9,7 @@
 - 🔐 **AES-256-CBC Transparent Encryption** + **RSA-4096 Key Protection**
   - Three key modes: Plaintext / Local PEM / Built-in Key Pair
   - External RSA private key support
-- 🛡️ **Security Hardening** — Key zeroing, XOR obfuscation, `.key` file hiding, path traversal blocking, error message sanitization
+- 🛡️ **Security Hardening** — Key zeroing, XOR obfuscation at compile time, XOR obfuscation at runtime (.key file), .key file hiding, path traversal blocking, error message sanitization
 - 🔒 **Parameter Binding** — `sym_db_exec_params` for SQL injection prevention
 - ⚡ **Asynchronous Lock-Free Write Queue** — Non-blocking, 28x faster
 - 📦 **Batch Buffer Pool** — Automatic small-write merging, 150x faster
