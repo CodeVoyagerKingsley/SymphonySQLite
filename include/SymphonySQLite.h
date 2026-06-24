@@ -185,6 +185,8 @@ SYMPHONYSQLITE_EXPORT int sym_buffer_pending(SymphonyDB *db);
 
 SYMPHONYSQLITE_EXPORT int sym_has_simd(void);
 
+SYMPHONYSQLITE_EXPORT const char *sym_version(void);
+
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_set_mmap_size(SymphonyDB *db, int64_t size);
 
 SYMPHONYSQLITE_EXPORT int64_t sym_db_get_mmap_size(SymphonyDB *db);

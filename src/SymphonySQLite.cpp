@@ -9,6 +9,7 @@
 #include "BufferPool.h"
 #include "InternalUtils.h"
 #include "builtin_keys_loader.h"
+#include "version.h"
 
 #include <cstring>
 #include <string>
@@ -1495,6 +1496,10 @@ SYMPHONYSQLITE_EXPORT int sym_has_simd(void) {
 #endif
 }
 
+
+SYMPHONYSQLITE_EXPORT const char* sym_version(void) {
+    return SYMPHONYSQLITE_VERSION;
+}
 // ============================================================
 // mmap 控制
 // ============================================================

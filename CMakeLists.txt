@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(SymphonySQLite VERSION 1.0.0 LANGUAGES C CXX)
+project(SymphonySQLite VERSION 2.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -177,6 +177,12 @@ include(GenerateExportHeader)
 generate_export_header(${PROJECT_NAME}
 		BASE_NAME SYMPHONYSQLITE
 		EXPORT_FILE_NAME include/SymphonySQLiteExport.h
+)
+
+# ---------- 版本号映射到头文件 ----------
+configure_file(
+		"${CMAKE_CURRENT_SOURCE_DIR}/version.h.in"
+		"${CMAKE_CURRENT_BINARY_DIR}/include/version.h"
 )
 
 # ---------- 版本资源文件（可选）----------
