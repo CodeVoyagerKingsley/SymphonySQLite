@@ -93,15 +93,30 @@ void AsyncWriteQueue::writerLoop() {
         pendingCount_.fetch_sub((int)count);
     }
 
-    // 排空剩余
+    // 排空剩余（加固版：具备与主循环一致的事务与错误保护）
     WriteTask remaining[BATCH_SIZE];
     size_t n;
     while ((n = queue_.try_dequeue_bulk(remaining, BATCH_SIZE)) > 0) {
-        sqlite3_exec(db_->handle, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
-        for (size_t i = 0; i < n; i++) {
-            remaining[i].callback(db_, remaining[i].userData);
+        char* errMsg = nullptr;
+        sqlite3_exec(db_->handle, "BEGIN IMMEDIATE", nullptr, nullptr, &errMsg);
+        if (errMsg) {
+            sqlite3_free(errMsg);
+            pendingCount_.fetch_sub((int)n);
+            continue;
         }
-        sqlite3_exec(db_->handle, "COMMIT", nullptr, nullptr, nullptr);
+
+        bool commitOk = true;
+        for (size_t i = 0; i < n; i++) {
+            if (remaining[i].callback(db_, remaining[i].userData) != 0) {
+                commitOk = false;
+            }
+        }
+
+        if (commitOk) {
+            sqlite3_exec(db_->handle, "COMMIT", nullptr, nullptr, nullptr);
+        } else {
+            sqlite3_exec(db_->handle, "ROLLBACK", nullptr, nullptr, nullptr);
+        }
         pendingCount_.fetch_sub((int)n);
     }
 }

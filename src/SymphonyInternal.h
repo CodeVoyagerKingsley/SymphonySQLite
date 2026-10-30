@@ -28,9 +28,10 @@ struct ReaderContext {
     void* resultHandle;
     std::mutex mutex;
 
-    ReaderContext() : handle(nullptr), resultHandle(nullptr),
+    ReaderContext() : handle(nullptr),
                       progressCurrentRow(0), progressTotalRows(-1),
-                      progressFinished(0), progressErrorCode(0) {}
+                      progressFinished(0), progressErrorCode(0),
+                      resultHandle(nullptr) {}
 };
 
 struct SymphonyDB {

@@ -21,8 +21,10 @@ public:
     explicit BufferPool(SymphonyDB* owner, int maxSize);
     ~BufferPool();
 
-    // 写入一条 SQL（加入缓冲区）
+    // 写入一条 SQL（支持重载与移动语义，减少拷贝）
     bool write(const char* sql);
+    bool write(const std::string& sql);
+    bool write(std::string&& sql);
 
     // 强制刷新
     bool flush();

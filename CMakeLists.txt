@@ -41,7 +41,8 @@ endif()
 # ============================================================
 # OpenSSL 配置（静态库，已安装到本地）
 # ============================================================
-set(OPENSSL_ROOT_DIR "H:/openssl/MSVC2022_Static")
+set(OPENSSL_ROOT_DIR "H:/openssl/OpenSSL-4.0.1-MinGW64-14.2.0-static")
+set(OPENSSL_USE_STATIC_LIBS TRUE)
 find_package(OpenSSL REQUIRED)
 
 # ---------- 源文件 ----------
@@ -132,32 +133,45 @@ if(WIN32)
 			_WIN32_WINNT=0x0A00
 	)
 
-	target_compile_options(${PROJECT_NAME} PRIVATE
-			/W4
-			/wd4251
-			/wd4996
-	)
+	if(MSVC)
+		target_compile_options(${PROJECT_NAME} PRIVATE
+				/W4
+				/wd4251
+				/wd4996
+		)
 
-	target_compile_options(${PROJECT_NAME} PRIVATE
-			$<$<CONFIG:Debug>:/MDd>
-			$<$<CONFIG:Release>:/MT>
-			$<$<CONFIG:RelWithDebInfo>:/MT>
-			$<$<CONFIG:MinSizeRel>:/MT>
-	)
+		target_compile_options(${PROJECT_NAME} PRIVATE
+				$<$<CONFIG:Debug>:/MDd>
+				$<$<CONFIG:Release>:/MT>
+				$<$<CONFIG:RelWithDebInfo>:/MT>
+				$<$<CONFIG:MinSizeRel>:/MT>
+		)
+	else()
+		# 如果是 Windows 下的 MinGW，可在此处按需补充 GCC 专属编译选项
+		target_compile_options(${PROJECT_NAME} PRIVATE
+				-Wall -Wextra
+		)
+	endif()
 
 	target_link_libraries(${PROJECT_NAME} PRIVATE
-			kernel32.lib user32.lib gdi32.lib winspool.lib
-			shell32.lib ole32.lib oleaut32.lib uuid.lib comdlg32.lib
-			advapi32.lib ws2_32.lib crypt32.lib
+			kernel32 user32 gdi32 winspool
+			shell32 ole32 oleaut32 uuid comdlg32
+			advapi32 ws2_32 crypt32
 	)
 else()
 	target_compile_options(${PROJECT_NAME} PRIVATE
 			-Wall -Wextra -Wpedantic
 			-fvisibility=hidden -fPIC
 	)
-	target_link_libraries(${PROJECT_NAME} PRIVATE
-			pthread dl
-	)
+	if(UNIX)
+		target_link_libraries(${PROJECT_NAME} PRIVATE
+				pthread dl
+		)
+	elseif(MINGW)
+		target_link_libraries(${PROJECT_NAME} PRIVATE
+				pthread
+		)
+	endif()
 endif()
 
 # ---------- 符号可见性与导出头 ----------
@@ -232,7 +246,7 @@ if(BUILD_TESTS)
 
 		target_compile_definitions(SymphonySQLiteTests PRIVATE SYMPHONYSQLITE_LIBRARY)
 
-		if(WIN32)
+		if(MSVC)
 			target_compile_options(SymphonySQLiteTests PRIVATE
 					$<$<CONFIG:Debug>:/MDd>
 					$<$<CONFIG:Release>:/MT>
@@ -243,7 +257,11 @@ if(BUILD_TESTS)
 					kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib
 			)
 		else()
-			target_link_libraries(SymphonySQLiteTests PRIVATE pthread dl)
+			if(UNIX)
+				target_link_libraries(SymphonySQLiteTests PRIVATE pthread dl)
+			elseif(MINGW)
+				target_link_libraries(SymphonySQLiteTests PRIVATE pthread)
+			endif()
 		endif()
 
 		set_target_properties(SymphonySQLiteTests PROPERTIES
@@ -260,16 +278,27 @@ option(BUILD_KEYGEN "Build RSA key generator tool" ON)
 if(BUILD_KEYGEN)
 	add_executable(SymphonyKeygen tools/keygen.cpp)
 	target_include_directories(SymphonyKeygen PRIVATE ${OPENSSL_INCLUDE_DIR})
-	target_link_libraries(SymphonyKeygen PRIVATE
-			OpenSSL::Crypto
-			crypt32.lib ws2_32.lib advapi32.lib user32.lib gdi32.lib
-	)
-	target_compile_options(SymphonyKeygen PRIVATE
-			$<$<CONFIG:Debug>:/MDd>
-			$<$<CONFIG:Release>:/MT>
-			$<$<CONFIG:RelWithDebInfo>:/MT>
-			$<$<CONFIG:MinSizeRel>:/MT>
-	)
+	if(MSVC)
+		target_link_libraries(SymphonyKeygen PRIVATE
+				OpenSSL::Crypto
+				kernel32.lib user32.lib gdi32.lib winspool.lib
+				shell32.lib ole32.lib oleaut32.lib uuid.lib comdlg32.lib
+				advapi32.lib ws2_32.lib crypt32.lib
+		)
+		target_compile_options(SymphonyKeygen PRIVATE
+				$<$<CONFIG:Debug>:/MDd>
+				$<$<CONFIG:Release>:/MT>
+				$<$<CONFIG:RelWithDebInfo>:/MT>
+				$<$<CONFIG:MinSizeRel>:/MT>
+		)
+	else()
+		target_link_libraries(SymphonyKeygen PRIVATE
+				OpenSSL::Crypto
+				kernel32 user32 gdi32 winspool
+				shell32 ole32 oleaut32 uuid comdlg32
+				advapi32 ws2_32 crypt32
+		)
+	endif()
 	set_target_properties(SymphonyKeygen PROPERTIES
 			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 	)
@@ -287,7 +316,7 @@ message(STATUS "  C++ Standard: ${CMAKE_CXX_STANDARD}")
 message(STATUS "  sqlite3mc: Embedded (amalgamation)")
 message(STATUS "  OpenSSL: ${OPENSSL_INCLUDE_DIR}")
 message(STATUS "  OpenSSL lib: ${OPENSSL_CRYPTO_LIBRARY}")
-if(WIN32)
+if(MSVC)
 	message(STATUS "  MSVC Runtime: Debug=/MDd, Release=/MT")
 endif()
 message(STATUS "  Features:")

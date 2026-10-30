@@ -424,6 +424,7 @@ SYMPHONYSQLITE_EXPORT void sym_free_string(char *str) {
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_encrypted(
     const char *path, const char *storageDir,
     const char *password, SymphonyDB **outDB) {
+    (void)password;
     if (!path || !storageDir || !outDB) return SYM_ERR_INTERNAL;
 
     if (!sym_rsa_has_keypair(storageDir)) return SYM_ERR_NOT_FOUND;
@@ -571,6 +572,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_with_pem(
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_encrypted(
     const char *path, const char *storageDir,
     const char *password, SymphonyDB **outDB) {
+    (void)password;
     if (!path || !storageDir || !outDB) return SYM_ERR_INTERNAL;
 
     if (!sym_rsa_has_keypair(storageDir)) return SYM_ERR_NOT_FOUND;

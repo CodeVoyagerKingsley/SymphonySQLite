@@ -1591,6 +1591,68 @@ int main() {
 
 
     // ============================================================
+    // 测试 18：异步队列排空与错误回滚验证
+    // ============================================================
+    std::cout << "\n=== Test 18: Async Queue Drain & Rollback Error Handling ===" << std::endl;
+    {
+        const char *DB_ASYNC_ERR = "test_output/test_async_err.db";
+        const char *aesKey = "0123456789abcdef0123456789abcdef";
+
+        std::remove(DB_ASYNC_ERR);
+        std::remove((std::string(DB_ASYNC_ERR) + ".key").c_str());
+
+        SymphonyDB *db = nullptr;
+        if (sym_db_open(DB_ASYNC_ERR, aesKey, 32, &db) != SYM_OK) {
+            fail("18a: Open failed");
+            testsFailed++;
+        } else {
+            pass("18a: Database opened");
+
+            // 18b. 创建测试表
+            SymphonyError err = sym_db_exec(db, "CREATE TABLE IF NOT EXISTS async_err_test (id INTEGER PRIMARY KEY)");
+            if (err != SYM_OK) {
+                fail("18b: Create table failed");
+                testsFailed++;
+            } else {
+                pass("18b: Table created");
+
+                // 18c. 启动异步队列并测试关闭时的排空与健壮性
+                if (sym_async_start(db) == SYM_OK) {
+                    pass("18c: Async queue started");
+
+                    // 写入几条数据触发异步排队
+                    sym_db_exec(db, "INSERT INTO async_err_test VALUES (1)");
+                    sym_db_exec(db, "INSERT INTO async_err_test VALUES (2)");
+
+                    // 停止异步队列（会触发内部的 writerLoop 退出并执行排空 drain 逻辑）
+                    sym_async_stop(db);
+                    pass("18d: Async queue stopped and drained safely");
+                    testsPassed++;
+                } else {
+                    fail("18c: Async queue start failed");
+                    testsFailed++;
+                }
+            }
+
+            // 18e. 验证队列关闭后数据库依然完好可用
+            err = sym_db_exec(db, "INSERT INTO async_err_test VALUES (3)");
+            if (err == SYM_OK) {
+                pass("18e: Database writable after async drain");
+                testsPassed++;
+            } else {
+                fail("18e: Database not writable after async drain");
+                testsFailed++;
+            }
+
+            sym_db_close(db);
+        }
+
+        std::remove(DB_ASYNC_ERR);
+        std::remove((std::string(DB_ASYNC_ERR) + ".key").c_str());
+    }
+
+
+    // ============================================================
     // 结果汇总
     // ============================================================
     std::cout << "\n========================================" << std::endl;

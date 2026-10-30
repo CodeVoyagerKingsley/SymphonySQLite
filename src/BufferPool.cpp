@@ -11,7 +11,11 @@
 
 // 异步队列的写任务回调
 static int flushCallback(SymphonyDB* db, void* userData) {
-    auto* sqls = static_cast<std::vector<std::string>*>(userData);
+    // 使用 std::unique_ptr 托管生命周期，无论中途出错返回还是正常结束，都会自动 delete
+    std::unique_ptr<std::vector<std::string>> sqls(
+        static_cast<std::vector<std::string>*>(userData)
+    );
+
     for (const auto& sql : *sqls) {
         char* errMsg = nullptr;
         int rc = sqlite3_exec(db->handle, sql.c_str(), nullptr, nullptr, &errMsg);
@@ -19,10 +23,9 @@ static int flushCallback(SymphonyDB* db, void* userData) {
             sqlite3_free(errMsg);
         }
         if (rc != SQLITE_OK) {
-            return -1;
+            return -1; // 触发错误返回时，unique_ptr 会自动安全释放内存
         }
     }
-    delete sqls;
     return 0;
 }
 
@@ -36,14 +39,41 @@ BufferPool::~BufferPool() {
 }
 
 bool BufferPool::write(const char* sql) {
-    if (!sql || !db_) return false;
+    if (!sql) return false;
+    return write(std::string(sql));
+}
+
+bool BufferPool::write(const std::string& sql) {
+    if (!db_) return false;
 
     std::lock_guard<std::mutex> lock(mutex_);
     buffer_.push_back(sql);
     pendingCount_.store((int)buffer_.size());
 
     if (buffer_.size() >= (size_t)maxSize_.load()) {
-        // 内部刷新，不重复加锁
+        if (buffer_.empty()) return true;
+        auto* batch = new std::vector<std::string>(std::move(buffer_));
+        buffer_.clear();
+        buffer_.reserve(maxSize_.load());
+        pendingCount_.store(0);
+
+        if (!db_->asyncQueue) {
+            delete batch;
+            return false;
+        }
+        return db_->asyncQueue->submit(flushCallback, batch);
+    }
+    return true;
+}
+
+bool BufferPool::write(std::string&& sql) {
+    if (!db_) return false;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    buffer_.push_back(std::move(sql)); // 核心优化：直接移动，零堆内存重新分配和字符拷贝
+    pendingCount_.store((int)buffer_.size());
+
+    if (buffer_.size() >= (size_t)maxSize_.load()) {
         if (buffer_.empty()) return true;
         auto* batch = new std::vector<std::string>(std::move(buffer_));
         buffer_.clear();
