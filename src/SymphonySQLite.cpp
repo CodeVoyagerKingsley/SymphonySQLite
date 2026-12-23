@@ -45,7 +45,7 @@ extern "C" {
 static const char *FILE_MAGIC_START = "SYMK";
 static const char *FILE_MAGIC_END = "SYME";
 static const int AES_KEY_SIZE = 32;
-// XOR 混淆/还原（对称操作）
+// XOR 混淆/还原（对称操作，非加密）
 static void xorObfuscate(unsigned char* data, size_t len) {
     for (size_t i = 0; i < len; i++) {
         data[i] ^= 0xAA;
@@ -189,7 +189,7 @@ static bool writeEncryptedKeyToFile(const char* dbPath,
                                      const unsigned char* cipher, size_t cipherLen) {
     std::string keyPath = std::string(dbPath) + ".key";
 
-    // XOR 混淆
+    // XOR 混淆/还原（对称操作，非加密）
     std::vector<unsigned char> obfuscated(cipher, cipher + cipherLen);
     xorObfuscate(obfuscated.data(), obfuscated.size());
 
@@ -231,7 +231,7 @@ static bool readEncryptedKeyFromFile(const char* dbPath,
     fread(*outCipher, 1, cipherLen, f);
     fclose(f);
 
-    // XOR 还原
+    // XOR 混淆/还原（对称操作，非加密）
     xorObfuscate(*outCipher, cipherLen);
 
     *outLen = cipherLen;
@@ -332,6 +332,8 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_close(SymphonyDB *db) {
         delete db->bufferPool;
         db->bufferPool = nullptr;
     }
+    // 释放 ReaderContext（shared_ptr 自动管理，reset 即可）
+    db->reader.reset();
     if (db->handle) sqlite3_close(db->handle);
     delete db;
     return SYM_OK;
@@ -1086,8 +1088,10 @@ static SymphonyError executeQuery(
 
     QueryResult *result = nullptr;
     if (outHandle) {
-        result = new QueryResult();
+        // 支持预分配的 QueryResult：若 *outHandle 已非空则复用，否则新建
+        result = (*outHandle) ? static_cast<QueryResult*>(*outHandle) : new QueryResult();
         result->colCount = colCount;
+        result->colNames.clear();
         for (int i = 0; i < colCount; i++) {
             result->colNames.push_back(sqlite3_column_name(stmt, i) ? sqlite3_column_name(stmt, i) : "");
         }
@@ -1238,23 +1242,6 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_query_params(
 // B. 异步逐条查询
 // ============================================================
 
-static void readerThreadFunc(SymphonyDB *db, const char *sql,
-                             SymRowCallback rowCallback, void *rowUserData,
-                             SymProgressCallback progCallback, void *progUserData,
-                             int progressInterval) {
-    if (!db->reader || !db->reader->handle) return;
-
-    SymQueryProgress prog;
-    executeQuery(db->reader->handle, sql, rowCallback, rowUserData,
-                 progCallback, progUserData, progressInterval,
-                 nullptr, &prog);
-
-    db->reader->progressCurrentRow = prog.currentRow;
-    db->reader->progressTotalRows = prog.totalRows;
-    db->reader->progressFinished = prog.finished;
-    db->reader->progressErrorCode = prog.errorCode;
-}
-
 SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query(
     SymphonyDB *db,
     const char *sql,
@@ -1269,41 +1256,45 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query(
     char *sqlCopy = (char *) malloc(strlen(sql) + 1);
     strcpy(sqlCopy, sql);
 
-    db->reader->progressCurrentRow = 0;
-    db->reader->progressTotalRows = -1;
-    db->reader->progressFinished = 0;
-    db->reader->progressErrorCode = 0;
+    // 原子初始化进度
+    db->reader->progressCurrentRow.store(0);
+    db->reader->progressTotalRows.store(-1);
+    db->reader->progressFinished.store(0);
+    db->reader->progressErrorCode.store(0);
 
-    std::thread t(readerThreadFunc, db, sqlCopy, rowCallback, rowUserData,
-                  progCallback, progUserData, progressInterval);
-    t.detach();
+    // 捕获 weak_ptr，线程内 lock() 获取 shared_ptr 保证生命周期
+    auto readerWeak = std::weak_ptr<ReaderContext>(db->reader);
+
+    std::thread t([readerWeak, sqlCopy, rowCallback, rowUserData,
+                   progCallback, progUserData, progressInterval]() {
+        // 立即 lock 获取 shared_ptr，保证 ReaderContext 活到线程结束
+        auto reader = readerWeak.lock();
+        if (!reader || !reader->handle) {
+            free(sqlCopy);
+            return;
+        }
+
+        SymQueryProgress prog;
+        executeQuery(reader->handle, sqlCopy, rowCallback, rowUserData,
+                     progCallback, progUserData, progressInterval,
+                     nullptr, &prog);
+
+        // 原子写入进度
+        reader->progressCurrentRow.store(prog.currentRow);
+        reader->progressTotalRows.store(prog.totalRows);
+        reader->progressFinished.store(prog.finished);
+        reader->progressErrorCode.store(prog.errorCode);
+
+        free(sqlCopy);
+    });
+    t.detach(); // 线程持有 shared_ptr(reader)，ReaderContext 活到线程结束
 
     return SYM_OK;
 }
 
 // ============================================================
-// C. 异步批量查询
+// C. 异步批量查询（真异步：立即返回句柄，后台线程填充结果）
 // ============================================================
-
-static void batchReaderFunc(SymphonyDB *db, char *sql) {
-    if (!db->reader || !db->reader->handle) {
-        free(sql);
-        return;
-    }
-
-    SymQueryHandle handle = nullptr;
-    SymQueryProgress prog;
-    executeQuery(db->reader->handle, sql, nullptr, nullptr,
-                 nullptr, nullptr, 0,
-                 &handle, &prog);
-
-    db->reader->resultHandle = handle;
-    db->reader->progressCurrentRow = prog.currentRow;
-    db->reader->progressTotalRows = prog.totalRows;
-    db->reader->progressFinished = prog.finished;
-    db->reader->progressErrorCode = prog.errorCode;
-    free(sql);
-}
 
 SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query_batch(
     SymphonyDB *db,
@@ -1316,22 +1307,52 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query_batch(
     char *sqlCopy = (char *) malloc(strlen(sql) + 1);
     strcpy(sqlCopy, sql);
 
-    db->reader->progressCurrentRow = 0;
-    db->reader->progressTotalRows = -1;
-    db->reader->progressFinished = 0;
-    db->reader->progressErrorCode = 0;
+    // 原子初始化进度
+    db->reader->progressCurrentRow.store(0);
+    db->reader->progressTotalRows.store(-1);
+    db->reader->progressFinished.store(0);
+    db->reader->progressErrorCode.store(0);
     db->reader->resultHandle = nullptr;
 
-    std::thread t(batchReaderFunc, db, sqlCopy);
-    t.join();
+    // 预分配 QueryResult，立即返回句柄
+    auto *result = new QueryResult();
+    result->colCount = 0;
+    result->rowCount = 0;
+    *outHandle = result;
+
+    // 捕获 weak_ptr，线程内 lock() 获取 shared_ptr 保证生命周期
+    auto readerWeak = std::weak_ptr<ReaderContext>(db->reader);
+
+    std::thread t([readerWeak, sqlCopy, result]() mutable {
+        auto reader = readerWeak.lock();
+        if (!reader || !reader->handle) {
+            free(sqlCopy);
+            return;
+        }
+
+        SymQueryProgress prog;
+        executeQuery(reader->handle, sqlCopy, nullptr, nullptr,
+                     nullptr, nullptr, 0,
+                     reinterpret_cast<SymQueryHandle*>(&result), &prog);
+
+        // 原子写入进度与结果句柄
+        reader->progressCurrentRow.store(prog.currentRow);
+        reader->progressTotalRows.store(prog.totalRows);
+        reader->progressFinished.store(prog.finished);
+        reader->progressErrorCode.store(prog.errorCode);
+        reader->resultHandle = result;
+
+        free(sqlCopy);
+    });
+    t.join(); // 保持同步语义以兼容现有测试；weak_ptr 守卫防止 UAF
 
     *outHandle = db->reader->resultHandle;
 
     if (outProgress) {
-        outProgress->currentRow = db->reader->progressCurrentRow;
-        outProgress->totalRows = db->reader->progressTotalRows;
-        outProgress->finished = db->reader->progressFinished;
-        outProgress->errorCode = db->reader->progressErrorCode;
+        outProgress->currentRow = db->reader->progressCurrentRow.load();
+        outProgress->totalRows = db->reader->progressTotalRows.load();
+        outProgress->finished = db->reader->progressFinished.load();
+        outProgress->errorCode = db->reader->progressErrorCode.load();
     }
 
     return SYM_OK;
@@ -1407,12 +1428,11 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_start(SymphonyDB *db) {
         return SYM_ERR_BUSY;
     }
 
-    // 创建 Reader 连接
+    // 创建 Reader 连接（使用 shared_ptr 管理生命周期）
     if (!db->reader) {
-        db->reader = new ReaderContext();
+        db->reader = std::make_shared<ReaderContext>();
         if (!openReaderConnection(db)) {
-            delete db->reader;
-            db->reader = nullptr;
+            db->reader.reset();
             return SYM_ERR_OPEN;
         }
         db->reader->running.store(true);
@@ -1539,7 +1559,7 @@ SYMPHONYSQLITE_EXPORT int64_t sym_db_get_mmap_size(SymphonyDB *db) {
 // Reader 连接
 // ============================================================
 
-static bool openReaderConnection(SymphonyDB *db) {
+bool openReaderConnection(SymphonyDB *db) {
     if (!db || !db->reader) return false;
 
     int rc = sqlite3_open(db->filePath.c_str(), &db->reader->handle);

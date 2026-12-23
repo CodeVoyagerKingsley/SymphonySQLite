@@ -1,0 +1,32 @@
+Assertion failed: ctx == NULL, file J:/Qt_Library/SymphonySQLite/test/test_col_crypto.c, line 165
+========================================
+  SymphonySQLite Column Crypto 单元测试
+========================================
+
+=== 测试: 基础加解密 ===
+[PASS] 创建上下文成功 (内置密钥模式)
+[PASS] 加密成功
+密文: xlZ+zxT6Rqf2/GClcYQahSe0nKcyXMScMZdioZTMaPOvEopQbE6uSIkssrJ5MpwPgIWRNajAxKQgETl01Ac4lpLRNVOpqPhYD4l9nnaGiYcDmScxOufKBhqCQVh318MZSOXXFAzbJbXIUOWMiS03jiLJuoWujxBHOMa5QJ+7T5bga+8iHsfTBqd0pFBKKtnByrshxujP8I8nVUakF46AZRFp5RNlygVzTEqkm04n68NiUaG/vQU6H3CJifx0bvLik3s6Dqa8W6gyCzetDObUh9SdHjV3nj8jH8ApjHvoZ7maLVTjPxhOMnMYhW6+HuC6mYe8NUm/oJ/+rfTytVHnB2ZQb4hKBnr0sbjstXu0+qgoUHuGiUSnjotq/65xUt44BIaWMDXSxsgWs0UguReF3BikcfDhc4x/UViK4wFuD2alvolcHDLWIacqJtTYnQs5C0wfODfUGMI5McPEb9wrv8dj4ItSLBLKwCfVyFBTju7ZLf3RvwvOmxtN2OrJfqIW6/VTbs/BnjzbsZ2zw7WRKbUpHd0D2IJBjgA2Zz9hSqRChmBQPDXCQgv/6xbStnbeYvBvTAIZXLFJtv04FWqE9qSFJ8mXREha23uyBLvNe/JTzNYjNc4MdUHSzFjWoimMFahVBgMgCqRmg6ONGETZ8N62sh1QmLjZjNogtAbw3go=:aRJPBpxtiIN1UU34eAXqUWkR5Ygu0gvGmFNtBLLIwQle9wqDNwwPAIOpDjNXfxPLew==
+[PASS] 解密结果正确
+明文: Hello, Column Crypto!
+✅ 基础加解密测试通过
+
+=== 测试: HMAC 一致性 ===
+[PASS] 创建上下文成功 (内置密钥模式)
+[PASS] HMAC 计算成功，长度 64 字符
+[PASS] 两次 HMAC 结果一致
+[PASS] 不同文本产生不同 HMAC
+✅ HMAC 一致性测试通过
+
+=== 测试: 随机 IV (同明文加密两次产生不同密文) ===
+[PASS] 同明文加密两次产生不同密文 (随机 IV)
+[PASS] 解密结果一致
+✅ 随机 IV 测试通过
+
+=== 测试: 篡改检测 ===
+[PASS] 篡改后解密失败 (返回 NULL)
+✅ 篡改检测测试通过
+
+=== 测试: 错误处理 ===
+[PASS] NULL 表名返回 NULL
+[PASS] NULL 列名返回 NULL

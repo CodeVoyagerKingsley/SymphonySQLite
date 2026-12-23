@@ -151,8 +151,6 @@ SYMPHONYSQLITE_EXPORT int sym_db_get_schema_version(SymphonyDB *db);
 
 typedef int (*SymWriteTask)(SymphonyDB *db, void *userData);
 
-static bool openReaderConnection(SymphonyDB *db);
-
 SYMPHONYSQLITE_EXPORT SymphonyError sym_async_start(SymphonyDB *db);
 
 SYMPHONYSQLITE_EXPORT SymphonyError sym_async_submit(
@@ -273,6 +271,56 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_backup(
     SymphonyDB *db,
     const char *backupPath
 );
+
+// ============================================================
+// 列级加密（动态加载 SymphonyCrypto）
+// ============================================================
+
+#if defined(SYMPHONY_HAS_COL_CRYPTO)
+
+// 密钥模式（与 SymphonyCrypto 保持一致）
+typedef enum {
+    SYM_COL_KEYMODE_PLAIN = 0,        // 模式 0：直接传入对称密钥
+    SYM_COL_KEYMODE_LOCAL_PEM = 1,    // 模式 1：本地 PEM 密钥对目录
+    SYM_COL_KEYMODE_BUILTIN = 2,      // 模式 2：内置硬编码密钥对
+    SYM_COL_KEYMODE_EXTERNAL_PEM = 3  // 模式 3：外部传入 PEM 字符串
+} SymColKeyMode;
+
+// 不透明句柄
+typedef struct SymColCrypto SymColCrypto;
+
+// 生命周期管理
+SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create(
+    const char* table,
+    const char* column,
+    int keyMode,
+    const char* publicKeyPEM,
+    const char* privateKeyPEM,
+    const char* storageDir,
+    const char* password
+);
+
+SYMPHONYSQLITE_EXPORT void sym_col_crypto_destroy(SymColCrypto* ctx);
+
+// 加解密操作
+SYMPHONYSQLITE_EXPORT char* sym_col_encrypt(SymColCrypto* ctx, const char* plaintext);
+SYMPHONYSQLITE_EXPORT char* sym_col_decrypt(SymColCrypto* ctx, const char* ciphertext_b64);
+
+// HMAC 索引（用于等值查询）
+SYMPHONYSQLITE_EXPORT char* sym_col_hmac(SymColCrypto* ctx, const char* plaintext);
+
+// 释放加解密返回的字符串
+SYMPHONYSQLITE_EXPORT void sym_col_crypto_free_string(char* str);
+
+// 密钥管理
+SYMPHONYSQLITE_EXPORT int sym_col_key_generate(const char* table, const char* column);
+SYMPHONYSQLITE_EXPORT int sym_col_key_rotate(const char* table, const char* column);
+SYMPHONYSQLITE_EXPORT void sym_col_key_free(const char* table, const char* column);
+
+// 错误信息
+SYMPHONYSQLITE_EXPORT const char* sym_col_crypto_last_error(SymColCrypto* ctx);
+
+#endif // SYMPHONY_HAS_COL_CRYPTO
 
 // ============================================================
 // 错误信息

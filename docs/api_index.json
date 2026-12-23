@@ -1,0 +1,182 @@
+{
+  "functions": [
+    {
+      "name": "sym_async_pending",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_async_query",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_async_query_batch",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_async_start",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_async_stop",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_async_submit",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_buffer_flush",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_buffer_pending",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_buffer_start",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_buffer_stop",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_buffer_write",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_backup",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_close",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_create_builtin",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_create_encrypted",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_create_with_pem",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_exec",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_exec_params",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_get_mmap_size",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_get_schema_version",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_last_error",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_open",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_open_builtin",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_open_builtin_with_key",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_open_encrypted",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_open_with_pem",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_query",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_query_params",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_rekey",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_set_mmap_size",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_db_set_schema",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_free_string",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_has_simd",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_query_col_count",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_query_col_name",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_query_free",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_query_get",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_query_progress",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_query_row_count",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_rsa_export_public_key",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_rsa_generate_keypair",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_rsa_has_keypair",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    },
+    {
+      "name": "sym_version",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    }
+  ],
+  "structs": [
+    {
+      "name": "QueryResult@F@QueryResult#",
+      "file": "J:/Qt_Library/SymphonySQLite/src/SymphonySQLite.cpp"
+    }
+  ]
+}

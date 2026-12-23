@@ -1,0 +1,178 @@
+//
+// SymphonySQLite Column-Level Crypto Public API
+// 列级加密公共 API，基于 SymphonyCrypto 动态加载
+//
+
+#ifndef SYMPHONYSQLITE_SYMCOLCRYPTO_H
+#define SYMPHONYSQLITE_SYMCOLCRYPTO_H
+
+#include <stddef.h>
+
+#include "SymphonySQLiteExport.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ============================================================
+// 不透明句柄
+// ============================================================
+
+typedef struct SymColCrypto SymColCrypto;
+
+// ============================================================
+// 密钥模式（与 SymphonyCrypto 保持一致）
+// ============================================================
+
+typedef enum {
+    SYM_COL_KEYMODE_PLAIN = 0,        // 模式 0：直接传入对称密钥
+    SYM_COL_KEYMODE_LOCAL_PEM = 1,    // 模式 1：本地 PEM 密钥对目录
+    SYM_COL_KEYMODE_BUILTIN = 2,      // 模式 2：内置硬编码密钥对
+    SYM_COL_KEYMODE_EXTERNAL_PEM = 3  // 模式 3：外部传入 PEM 字符串
+} SymColKeyMode;
+
+// ============================================================
+// 生命周期管理
+// ============================================================
+
+/**
+ * @brief 创建列加密上下文（动态加载 SymphonyCrypto.dll）
+ * 
+ * @param table 表名
+ * @param column 列名
+ * @param keyMode 密钥模式 (0/1/2/3)
+ * @param publicKeyPEM 公钥 PEM（模式 3）
+ * @param privateKeyPEM 私钥 PEM（模式 1/3）
+ * @param storageDir 密钥存储目录（模式 1）
+ * @param password 私钥密码（模式 1，可选）
+ * @return 成功返回上下文句柄，失败返回 NULL
+ */
+SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create(
+    const char* table,
+    const char* column,
+    int keyMode,
+    const char* publicKeyPEM,
+    const char* privateKeyPEM,
+    const char* storageDir,
+    const char* password
+);
+
+/**
+ * @brief 销毁列加密上下文
+ * @param ctx 上下文句柄（可为 NULL）
+ */
+SYMPHONYSQLITE_EXPORT void sym_col_crypto_destroy(SymColCrypto* ctx);
+
+// ============================================================
+// 加解密操作
+// ============================================================
+
+/**
+ * @brief 加密明文
+ * 
+ * @param ctx 列加密上下文
+ * @param plaintext 明文字符串（UTF-8）
+ * @return Base64 密文字符串，格式：v1|Base64(wrappedKey):Base64(IV+Tag+Ciphertext)
+ *         调用方需用 sym_col_crypto_free_string 释放
+ *         失败返回 NULL，可通过 sym_col_crypto_last_error 获取错误
+ */
+SYMPHONYSQLITE_EXPORT char* sym_col_encrypt(SymColCrypto* ctx, const char* plaintext);
+
+/**
+ * @brief 解密密文
+ * 
+ * @param ctx 列加密上下文
+ * @param ciphertext_b64 Base64 密文字符串
+ * @return 明文字符串，调用方需用 sym_col_crypto_free_string 释放
+ *         失败返回 NULL（含篡改检测失败、密钥错误等）
+ */
+SYMPHONYSQLITE_EXPORT char* sym_col_decrypt(SymColCrypto* ctx, const char* ciphertext_b64);
+
+/**
+ * @brief 释放加解密返回的字符串
+ * @param str 由 sym_col_encrypt/decrypt/hmac 返回的字符串
+ */
+SYMPHONYSQLITE_EXPORT void sym_col_crypto_free_string(char* str);
+
+// ============================================================
+// HMAC 索引（用于等值查询）
+// ============================================================
+
+/**
+ * @brief 计算 HMAC 索引值（用于等值查询索引列）
+ * 
+ * @param ctx 列加密上下文
+ * @param plaintext 明文字符串
+ * @return Hex 编码的 HMAC-SHA256 字符串（64 字符）
+ *         调用方需用 sym_col_crypto_free_string 释放
+ *         失败返回 NULL
+ */
+SYMPHONYSQLITE_EXPORT char* sym_col_hmac(SymColCrypto* ctx, const char* plaintext);
+
+// ============================================================
+// 密钥管理
+// ============================================================
+
+/**
+ * @brief 生成列密钥（写入系统表 _sym_col_keys）
+ * @return 0 成功，<0 失败
+ */
+SYMPHONYSQLITE_EXPORT int sym_col_key_generate(const char* table, const char* column);
+
+/**
+ * @brief 轮换列密钥（生成新版本，旧版本仍可解密）
+ * @return 0 成功，<0 失败
+ */
+SYMPHONYSQLITE_EXPORT int sym_col_key_rotate(const char* table, const char* column);
+
+/**
+ * @brief 释放列密钥缓存（不删除持久化密钥）
+ * @param table 表名
+ * @param column 列名
+ */
+SYMPHONYSQLITE_EXPORT void sym_col_key_free(const char* table, const char* column);
+
+// ============================================================
+// 错误信息
+// ============================================================
+
+/**
+ * @brief 获取最后错误信息（per-context）
+ * @param ctx 列加密上下文（可为 NULL）
+ * @return 错误信息字符串
+ */
+SYMPHONYSQLITE_EXPORT const char* sym_col_crypto_last_error(SymColCrypto* ctx);
+
+// ============================================================
+// 错误码定义
+// ============================================================
+
+typedef enum {
+    SYM_COL_OK = 0,
+    SYM_COL_ERR_DLL_NOT_FOUND = 100,        // SymphonyCrypto.dll 未找到
+    SYM_COL_ERR_DLL_LOAD_FAILED = 101,      // DLL 加载失败
+    SYM_COL_ERR_SYM_MISSING = 102,          // 关键符号缺失
+    SYM_COL_ERR_VERSION_MISMATCH = 103,     // 版本不兼容（要求 ≥2.0.0）
+    SYM_COL_ERR_ADAPTER_CREATE = 104,       // 适配器创建失败
+    SYM_COL_ERR_ENCRYPT_FAILED = 105,       // 加密失败
+    SYM_COL_ERR_DECRYPT_FAILED = 106,       // 解密失败
+    SYM_COL_ERR_HMAC_FAILED = 107,          // HMAC 计算失败
+    SYM_COL_ERR_KEY_GENERATE = 108,         // 密钥生成失败
+    SYM_COL_ERR_KEY_ROTATE = 109,           // 密钥轮换失败
+    SYM_COL_ERR_INVALID_PARAM = 110,        // 无效参数
+    SYM_COL_ERR_KEY_NOT_FOUND = 111,        // 密钥未找到
+    SYM_COL_ERR_KEY_ROTATE_FAILED = 112     // 密钥轮换失败
+} SymColError;
+
+/**
+ * @brief 获取错误码对应的错误信息
+ * @param err 错误码
+ * @return 错误信息字符串
+ */
+SYMPHONYSQLITE_EXPORT const char* sym_col_error_string(int err);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // SYMPHONYSQLITE_SYMCOLCRYPTO_H

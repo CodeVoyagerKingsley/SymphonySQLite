@@ -39,11 +39,14 @@ if(NOT EXISTS "${SQLITE3MC_HEADER}")
 endif()
 
 # ============================================================
-# OpenSSL 配置（静态库，已安装到本地）
+# OpenSSL 配置（可移植：优先系统/缓存/环境变量，允许用户覆盖）
 # ============================================================
-set(OPENSSL_ROOT_DIR "H:/openssl/OpenSSL-4.0.1-MinGW64-14.2.0-static")
+set(OPENSSL_ROOT_DIR "" CACHE PATH "OpenSSL 安装根目录（留空则自动搜索系统路径/环境变量）")
 set(OPENSSL_USE_STATIC_LIBS TRUE)
 find_package(OpenSSL REQUIRED)
+
+# ---------- 可选特性：列级加密（动态加载 SymphonyCrypto） ----------
+option(SYMPHONY_ENABLE_COL_CRYPTO "Enable column-level crypto via dynamic SymphonyCrypto" ON)
 
 # ---------- 源文件 ----------
 set(LIB_SOURCES
@@ -52,6 +55,9 @@ set(LIB_SOURCES
 		src/AsyncQueue.cpp
 		src/BufferPool.cpp
 		src/InternalUtils.cpp
+		# 列级加密（动态加载 SymphonyCrypto，无静态依赖）
+		src/ColCrypto.cpp
+		src/ColCryptoAdapter.cpp
 		# 加密版 SQLite 引擎（直接编译进库）
 		${SQLITE3MC_SRC}
 )
@@ -60,10 +66,20 @@ set(LIB_SOURCES
 set(LIB_PUBLIC_HEADERS
 		include/SymphonySQLite.h
 		include/Export.h
+		include/SymColCrypto.h
+		include/ColCryptoAdapter.h
 )
 
 # ---------- 创建共享库 ----------
 add_library(${PROJECT_NAME} SHARED ${LIB_SOURCES})
+
+# MinGW: 导出所有符号，确保生成 __imp_ 符号
+if(MINGW)
+	target_link_options(${PROJECT_NAME} PRIVATE -Wl,--export-all-symbols)
+endif()
+
+# 显式设置导出宏定义（确保 dllexport 生效，使用 target_compile_definitions）
+target_compile_definitions(${PROJECT_NAME} PRIVATE SymphonySQLite_EXPORTS)
 
 # ---------- 头文件路径 ----------
 target_include_directories(${PROJECT_NAME}
@@ -119,6 +135,13 @@ endif()
 option(SYMPHONY_BUFFER_POOL "Enable entry‑count buffer pooling" ON)
 if(SYMPHONY_BUFFER_POOL)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE SYMPHONY_BUFFER_POOL)
+endif()
+
+# 列级加密（动态加载 SymphonyCrypto）
+if(SYMPHONY_ENABLE_COL_CRYPTO)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE SYMPHONY_HAS_COL_CRYPTO)
+	# 运行时动态加载，编译时不需要 SymphonyCrypto 头文件/库
+	# 运行时通过 LoadLibrary/dlopen 动态发现
 endif()
 
 # 链接 OpenSSL
@@ -189,8 +212,8 @@ set_target_properties(${PROJECT_NAME} PROPERTIES
 # 自动生成导出头（直接放在 include/ 下）
 include(GenerateExportHeader)
 generate_export_header(${PROJECT_NAME}
-		BASE_NAME SYMPHONYSQLITE
-		EXPORT_FILE_NAME include/SymphonySQLiteExport.h
+    BASE_NAME ${PROJECT_NAME}
+    EXPORT_FILE_NAME include/SymphonySQLiteExport.h
 )
 
 # ---------- 版本号映射到头文件 ----------
@@ -234,6 +257,40 @@ install(EXPORT ${PROJECT_NAME}Targets
 option(BUILD_TESTS "Build unit tests" ON)
 if(BUILD_TESTS)
 	enable_testing()
+	
+	# 列级加密专用测试 (C 语言编译)
+	add_executable(test_col_crypto test/test_col_crypto.c)
+	target_link_libraries(test_col_crypto PRIVATE ${PROJECT_NAME})
+	target_include_directories(test_col_crypto PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/src
+			${SQLITE3MC_ROOT}
+	)
+	target_compile_options(test_col_crypto PRIVATE -std=c11)
+	if(MSVC)
+		target_compile_options(test_col_crypto PRIVATE
+				$<$<CONFIG:Debug>:/MDd>
+				$<$<CONFIG:Release>:/MT>
+				$<$<CONFIG:RelWithDebInfo>:/MT>
+				$<$<CONFIG:MinSizeRel>:/MT>
+		)
+		target_link_libraries(test_col_crypto PRIVATE
+				kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib
+		)
+	else()
+		if(UNIX)
+			target_link_libraries(test_col_crypto PRIVATE pthread dl)
+		elseif(MINGW)
+			target_link_libraries(test_col_crypto PRIVATE pthread)
+			# MinGW: 启用自动导入，确保 __imp_ 符号可用
+			target_link_options(test_col_crypto PRIVATE -Wl,--enable-auto-import)
+		endif()
+	endif()
+	set_target_properties(test_col_crypto PROPERTIES
+			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+	)
+	add_test(NAME test_col_crypto COMMAND test_col_crypto)
+	
+	# 原有测试
 	file(GLOB TEST_SOURCES "test/*.cpp")
 	if(TEST_SOURCES)
 		add_executable(SymphonySQLiteTests ${TEST_SOURCES})

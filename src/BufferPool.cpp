@@ -61,7 +61,11 @@ bool BufferPool::write(const std::string& sql) {
             delete batch;
             return false;
         }
-        return db_->asyncQueue->submit(flushCallback, batch);
+        if (!db_->asyncQueue->submit(flushCallback, batch)) {
+            delete batch;
+            return false;
+        }
+        return true;
     }
     return true;
 }
@@ -84,7 +88,11 @@ bool BufferPool::write(std::string&& sql) {
             delete batch;
             return false;
         }
-        return db_->asyncQueue->submit(flushCallback, batch);
+        if (!db_->asyncQueue->submit(flushCallback, batch)) {
+            delete batch;
+            return false;
+        }
+        return true;
     }
     return true;
 }
@@ -102,5 +110,9 @@ bool BufferPool::flush() {
         delete batch;
         return false;
     }
-    return db_->asyncQueue->submit(flushCallback, batch);
+    if (!db_->asyncQueue->submit(flushCallback, batch)) {
+        delete batch;
+        return false;
+    }
+    return true;
 }

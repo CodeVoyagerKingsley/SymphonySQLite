@@ -9,6 +9,7 @@
 #include <mutex>
 #include <atomic>
 #include <thread>
+#include <memory>
 
 extern "C" {
 #include "sqlite3mc_amalgamation.h"
@@ -21,17 +22,14 @@ struct ReaderContext {
     sqlite3* handle;
     std::thread thread;
     std::atomic<bool> running{false};
-    int progressCurrentRow;
-    int progressTotalRows;
-    int progressFinished;
-    int progressErrorCode;
+    std::atomic<int> progressCurrentRow{0};
+    std::atomic<int> progressTotalRows{-1};
+    std::atomic<int> progressFinished{0};
+    std::atomic<int> progressErrorCode{0};
     void* resultHandle;
     std::mutex mutex;
 
-    ReaderContext() : handle(nullptr),
-                      progressCurrentRow(0), progressTotalRows(-1),
-                      progressFinished(0), progressErrorCode(0),
-                      resultHandle(nullptr) {}
+    ReaderContext() : handle(nullptr), resultHandle(nullptr) {}
 };
 
 struct SymphonyDB {
@@ -41,7 +39,7 @@ struct SymphonyDB {
     std::string filePath;
     AsyncWriteQueue* asyncQueue;
     BufferPool* bufferPool;
-    ReaderContext* reader;
+    std::shared_ptr<ReaderContext> reader;
 
     int keyMode;
     std::string storageDir;
@@ -50,5 +48,8 @@ struct SymphonyDB {
     SymphonyDB() : handle(nullptr), asyncQueue(nullptr), bufferPool(nullptr),
                    reader(nullptr), keyMode(-1) {}
 };
+
+// 内部函数声明（不暴露于公共 C ABI）
+bool openReaderConnection(SymphonyDB *db);
 
 #endif
