@@ -1104,24 +1104,28 @@ static SymphonyError executeQuery(
     SymRowCallback rowCallback, void *rowUserData,
     SymProgressCallback progCallback, void *progUserData,
     int progressInterval,
+    bool needTotal,             // 是否查询总行数（COUNT(*) 包裹），默认 false 避免双查询开销
     SymQueryHandle *outHandle,
     SymQueryProgress *outProgress) {
     if (!handle || !sql) return SYM_ERR_INTERNAL;
     if (progressInterval <= 0) progressInterval = 100;
 
     int totalRows = -1;
-    char *countSql = nullptr;
-    if (strstr(sql, "SELECT") == sql || strstr(sql, "select") == sql) {
-        countSql = (char *) malloc(strlen(sql) + 64);
-        snprintf(countSql, strlen(sql) + 64, "SELECT COUNT(*) FROM (%s)", sql);
-        sqlite3_stmt *countStmt = nullptr;
-        if (sqlite3_prepare_v2(handle, countSql, -1, &countStmt, nullptr) == SQLITE_OK) {
-            if (sqlite3_step(countStmt) == SQLITE_ROW) {
-                totalRows = sqlite3_column_int(countStmt, 0);
+    // 仅在 needTotal 为 true 时执行 COUNT(*) 包裹查询，避免大结果集双查询成本（D-008）
+    if (needTotal) {
+        char *countSql = nullptr;
+        if (strstr(sql, "SELECT") == sql || strstr(sql, "select") == sql) {
+            countSql = (char *) malloc(strlen(sql) + 64);
+            snprintf(countSql, strlen(sql) + 64, "SELECT COUNT(*) FROM (%s)", sql);
+            sqlite3_stmt *countStmt = nullptr;
+            if (sqlite3_prepare_v2(handle, countSql, -1, &countStmt, nullptr) == SQLITE_OK) {
+                if (sqlite3_step(countStmt) == SQLITE_ROW) {
+                    totalRows = sqlite3_column_int(countStmt, 0);
+                }
+                sqlite3_finalize(countStmt);
             }
-            sqlite3_finalize(countStmt);
+            free(countSql);
         }
-        free(countSql);
     }
 
     if (outProgress) {
@@ -1223,7 +1227,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_query(
     if (!db || !db->handle || !sql) return SYM_ERR_INTERNAL;
     return executeQuery(db->handle, sql, rowCallback, rowUserData,
                         progCallback, progUserData, progressInterval,
-                        nullptr, nullptr);
+                        false, nullptr, nullptr);
 }
 
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_query_params(
@@ -1335,7 +1339,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query(
         SymQueryProgress prog;
         executeQuery(reader->handle, sqlCopy, rowCallback, rowUserData,
                      progCallback, progUserData, progressInterval,
-                     nullptr, &prog);
+                     false, nullptr, &prog);
 
         // 原子写入进度
         reader->progressCurrentRow.store(prog.currentRow);
@@ -1391,7 +1395,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query_batch(
         SymQueryProgress prog;
         executeQuery(reader->handle, sqlCopy, nullptr, nullptr,
                      nullptr, nullptr, 0,
-                     reinterpret_cast<SymQueryHandle*>(&result), &prog);
+                     false, reinterpret_cast<SymQueryHandle*>(&result), &prog);
 
         // 原子写入进度与结果句柄
         reader->progressCurrentRow.store(prog.currentRow);
