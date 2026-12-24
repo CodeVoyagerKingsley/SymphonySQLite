@@ -290,10 +290,10 @@ if(BUILD_TESTS)
 	)
 	add_test(NAME test_col_crypto COMMAND test_col_crypto)
 	
-	# 原有测试
-	file(GLOB TEST_SOURCES "test/*.cpp")
+	# 原有测试（拆分版：test_main.cpp 骨架 + test_*.cpp 独立测试文件）
+	file(GLOB TEST_SOURCES "test/test_*.cpp")
 	if(TEST_SOURCES)
-		add_executable(SymphonySQLiteTests ${TEST_SOURCES})
+		add_executable(SymphonySQLiteTests test/test_main.cpp ${TEST_SOURCES})
 		target_link_libraries(SymphonySQLiteTests PRIVATE ${PROJECT_NAME})
 
 		target_include_directories(SymphonySQLiteTests PRIVATE
