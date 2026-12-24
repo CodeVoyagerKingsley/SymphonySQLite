@@ -1740,17 +1740,40 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_backup(
     const char *backupPath) {
     if (!db || !db->handle || !backupPath) return SYM_ERR_INTERNAL;
 
-    sqlite3_exec(db->handle, "PRAGMA wal_checkpoint(TRUNCATE)", nullptr, nullptr, nullptr);
-
-    std::ifstream src(db->filePath, std::ios::binary);
-    std::ofstream dst(backupPath, std::ios::binary);
-    if (!src || !dst) {
-        db->lastError = "Failed to copy database file";
+    // 使用 SQLite 官方 Backup API 进行在线热备，支持增量拷贝与进度，
+    // 无需先 wal_checkpoint，避免 WAL 模式下文件不一致（D-013 / NEVER-013）
+    sqlite3 *backupDb = nullptr;
+    int rc = sqlite3_open(backupPath, &backupDb);
+    if (rc != SQLITE_OK) {
+        if (backupDb) sqlite3_close(backupDb);
+        db->lastError = sqlite3_errmsg(backupDb);
         return SYM_ERR_SQL;
     }
-    dst << src.rdbuf();
-    src.close();
-    dst.close();
+
+    sqlite3_backup *pBackup = sqlite3_backup_init(backupDb, "main", db->handle, "main");
+    if (!pBackup) {
+        db->lastError = sqlite3_errmsg(backupDb);
+        sqlite3_close(backupDb);
+        return SYM_ERR_SQL;
+    }
+
+    rc = sqlite3_backup_step(pBackup, -1);
+    if (rc != SQLITE_OK && rc != SQLITE_DONE) {
+        db->lastError = sqlite3_errmsg(backupDb);
+        sqlite3_backup_finish(pBackup);
+        sqlite3_close(backupDb);
+        return SYM_ERR_SQL;
+    }
+
+    rc = sqlite3_backup_finish(pBackup);
+    if (rc != SQLITE_OK) {
+        db->lastError = sqlite3_errmsg(backupDb);
+    }
+    sqlite3_close(backupDb);
+
+    if (rc != SQLITE_OK) {
+        return SYM_ERR_SQL;
+    }
 
     return SYM_OK;
 }
