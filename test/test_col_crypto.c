@@ -196,6 +196,51 @@ static void test_free_string(void) {
     sym_col_crypto_destroy(ctx);
 }
 
+static void test_key_generate(void) {
+    printf("\n=== 测试: 列密钥生成 ===\n");
+    
+    int rc = sym_col_key_generate("key_test_table", "key_test_col");
+    assert(rc == 0);
+    printf("[PASS] 列密钥生成成功\n");
+    
+    rc = sym_col_key_generate(NULL, "col");
+    assert(rc != 0);
+    printf("[PASS] NULL 表名返回错误码\n");
+    
+    rc = sym_col_key_generate("table", NULL);
+    assert(rc != 0);
+    printf("[PASS] NULL 列名返回错误码\n");
+    
+    printf("✅ 列密钥生成测试通过\n");
+}
+
+static void test_key_rotate(void) {
+    printf("\n=== 测试: 列密钥轮换 ===\n");
+    
+    int rc = sym_col_key_rotate("key_test_table", "key_test_col");
+    assert(rc == 0);
+    printf("[PASS] 列密钥轮换成功\n");
+    
+    rc = sym_col_key_rotate(NULL, "col");
+    assert(rc != 0);
+    printf("[PASS] NULL 表名返回错误码\n");
+    
+    printf("✅ 列密钥轮换测试通过\n");
+}
+
+static void test_key_free(void) {
+    printf("\n=== 测试: 列密钥释放 ===\n");
+    
+    // 不应崩溃，即使未生成过密钥
+    sym_col_key_free("key_test_table", "key_test_col");
+    printf("[PASS] 列密钥释放正常\n");
+    
+    sym_col_key_free(NULL, NULL);
+    printf("[PASS] NULL 参数释放正常\n");
+    
+    printf("✅ 列密钥释放测试通过\n");
+}
+
 int main(void) {
     printf("========================================\n");
     printf("  SymphonySQLite Column Crypto 单元测试\n");
@@ -207,6 +252,9 @@ int main(void) {
     test_tamper_detection();
     test_error_handling();
     test_free_string();
+    test_key_generate();
+    test_key_rotate();
+    test_key_free();
     
     printf("\n========================================\n");
     printf("  所有单元测试通过！\n");

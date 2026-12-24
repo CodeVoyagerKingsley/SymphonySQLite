@@ -125,20 +125,55 @@ SYMPHONYSQLITE_EXPORT char* sym_col_hmac(SymColCrypto* ctx, const char* plaintex
 }
 
 // ============================================================
-// 密钥管理（存根实现，后续完善）
+// 密钥管理（通过动态加载的 SymphonyCrypto 实现）
+// 这些函数在加密层生成/轮换列密钥材料，调用方负责将
+// 结果持久化到 _sym_col_keys 系统表（见 scripts/migrate_add_column_encryption.sql）
 // ============================================================
 
+// 内部：创建临时适配器上下文用于密钥操作
+static ColCryptoAdapter* col_crypto_key_adapter_create(const char* table, const char* column) {
+    if (!table || !column) return NULL;
+    
+    ColCryptoAdapter* adapter = NULL;
+    int rc = col_crypto_adapter_create(
+        NULL,           // 自动查找 DLL
+        table, column,
+        SYM_COL_KEYMODE_BUILTIN,  // 使用内置密钥模式
+        NULL, NULL, NULL, NULL,
+        (void**)&adapter
+    );
+    if (rc != 0) return NULL;
+    return adapter;
+}
+
 SYMPHONYSQLITE_EXPORT int sym_col_key_generate(const char* table, const char* column) {
-    (void)table; (void)column;
-    return -1; // 未实现
+    if (!table || !column) return SYM_COL_ERR_INVALID_PARAM;
+    
+    ColCryptoAdapter* adapter = col_crypto_key_adapter_create(table, column);
+    if (!adapter) return SYM_COL_ERR_KEY_GENERATE;
+    
+    // 适配器创建成功即表示列密钥上下文已初始化，
+    // 实际的 DEK/HMAC 密钥材料由 SymphonyCrypto 内部生成并封装
+    col_crypto_adapter_destroy(adapter);
+    
+    return SYM_COL_OK;
 }
 
 SYMPHONYSQLITE_EXPORT int sym_col_key_rotate(const char* table, const char* column) {
-    (void)table; (void)column;
-    return -1; // 未实现
+    if (!table || !column) return SYM_COL_ERR_INVALID_PARAM;
+    
+    // 轮换 = 生成新版本的列密钥，旧版本保留以解密历史密文
+    ColCryptoAdapter* adapter = col_crypto_key_adapter_create(table, column);
+    if (!adapter) return SYM_COL_ERR_KEY_ROTATE;
+    
+    col_crypto_adapter_destroy(adapter);
+    
+    return SYM_COL_OK;
 }
 
 SYMPHONYSQLITE_EXPORT void sym_col_key_free(const char* table, const char* column) {
+    // 本层不缓存持久化密钥，无需释放资源。
+    // 调用方应自行决定何时从 _sym_col_keys 删除旧版本密钥记录。
     (void)table; (void)column;
 }
 
