@@ -138,6 +138,40 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_params(
 );
 
 // ============================================================
+// 类型化参数绑定（扩展 sym_db_exec_params，支持 INT64/DOUBLE/BLOB/NULL）
+// 与 sym_db_exec_params 并存，保持 ABI 兼容
+// ============================================================
+
+typedef enum {
+    SYM_PARAM_TEXT = 0,     // 文本（const char*）
+    SYM_PARAM_INT64 = 1,    // 64 位整数（const int64_t*）
+    SYM_PARAM_DOUBLE = 2,   // 浮点数（const double*）
+    SYM_PARAM_BLOB = 3,     // 二进制大对象（const void* + len）
+    SYM_PARAM_NULL = 4      // SQL NULL
+} SymParamType;
+
+typedef struct {
+    SymParamType type;   // 参数类型
+    const void *data;    // 参数数据指针（TEXT/INT64/DOUBLE/BLOB 时有效，NULL 时忽略）
+    int len;             // 数据长度（BLOB 时必填，其它忽略）
+} SymParam;
+
+/**
+ * @brief 执行带类型化参数绑定的 SQL 语句
+ * @param db 数据库句柄
+ * @param sql SQL 语句（含 ? 占位符）
+ * @param params 参数数组
+ * @param paramCount 参数个数
+ * @return SYM_OK 成功，非零失败
+ */
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_bind_params(
+    SymphonyDB *db,
+    const char *sql,
+    const SymParam *params,
+    int paramCount
+);
+
+// ============================================================
 // Schema 管理
 // ============================================================
 

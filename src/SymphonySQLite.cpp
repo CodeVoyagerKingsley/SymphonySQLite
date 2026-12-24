@@ -1010,6 +1010,64 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_params(
 }
 
 // ============================================================
+// 类型化参数绑定（扩展 sym_db_exec_params，支持 INT64/DOUBLE/BLOB/NULL）
+// ============================================================
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_bind_params(
+    SymphonyDB *db,
+    const char *sql,
+    const SymParam *params,
+    int paramCount) {
+    if (!db || !db->handle || !sql) return SYM_ERR_INTERNAL;
+    if (!params && paramCount > 0) return SYM_ERR_INTERNAL;
+
+    sqlite3_stmt *stmt = nullptr;
+    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &stmt, nullptr);
+    if (rc != SQLITE_OK) {
+        db->lastError = sqlite3_errmsg(db->handle);
+        return SYM_ERR_SQL;
+    }
+
+    for (int i = 0; i < paramCount; i++) {
+        switch (params[i].type) {
+            case SYM_PARAM_TEXT:
+                sqlite3_bind_text(stmt, i + 1,
+                    params[i].data ? (const char *)params[i].data : "",
+                    -1, SQLITE_TRANSIENT);
+                break;
+            case SYM_PARAM_INT64:
+                sqlite3_bind_int64(stmt, i + 1,
+                    params[i].data ? *(const int64_t *)params[i].data : 0);
+                break;
+            case SYM_PARAM_DOUBLE:
+                sqlite3_bind_double(stmt, i + 1,
+                    params[i].data ? *(const double *)params[i].data : 0.0);
+                break;
+            case SYM_PARAM_BLOB:
+                sqlite3_bind_blob(stmt, i + 1,
+                    params[i].data, params[i].len, SQLITE_TRANSIENT);
+                break;
+            case SYM_PARAM_NULL:
+                sqlite3_bind_null(stmt, i + 1);
+                break;
+            default:
+                sqlite3_bind_text(stmt, i + 1, "", -1, SQLITE_TRANSIENT);
+                break;
+        }
+    }
+
+    rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+
+    if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
+        db->lastError = sqlite3_errmsg(db->handle);
+        return SYM_ERR_SQL;
+    }
+
+    return SYM_OK;
+}
+
+// ============================================================
 // Schema API
 // ============================================================
 
