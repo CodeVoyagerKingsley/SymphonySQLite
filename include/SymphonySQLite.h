@@ -29,7 +29,8 @@ typedef enum {
     SYM_ERR_SQL = 4, /**< SQL 执行错误 */
     SYM_ERR_BUSY = 5, /**< 数据库忙 */
     SYM_ERR_NOT_FOUND = 6, /**< 资源不存在 */
-    SYM_ERR_INTERNAL = 99 /**< 内部错误 */
+    SYM_ERR_INTERNAL = 7, /**< 内部错误 */
+    SYM_ERR_USER_RESERVED = 100 /**< >=100 预留给用户自定义扩展 */
 } SymphonyError;
 
 // ============================================================
