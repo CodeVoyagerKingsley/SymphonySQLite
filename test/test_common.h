@@ -62,12 +62,18 @@ static inline bool test_makeDir(const char *path) {
 }
 
 // ============================================================
-// 单个测试文件的清理：删除自有的 .db 和 .key 文件
+// 单个测试文件的清理：删除自有的 .db、.key 及 WAL/SHM 文件
+// 注意：加密密钥文件实际路径为 dbPath(name) + ".key"（即 <name>.db.key）
 // ============================================================
 
 static inline void test_cleanupFile(const char *name) {
-    std::remove(dbPath(name).c_str());
+    std::string db = dbPath(name);
+    std::remove(db.c_str());
     std::remove(keyPath(name).c_str());
+    std::remove((db + ".key").c_str());
+    std::remove((db + "-wal").c_str());
+    std::remove((db + "-shm").c_str());
+    std::remove((db + "-journal").c_str());
 }
 
 // ============================================================

@@ -59,10 +59,13 @@ int run_test_04_async_queue(int *passed, int *failed) {
         sym_async_submit(db, insertTask, (void *) sqls[i]);
     }
 
-    // 等待队列处理
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    int pending = sym_async_pending(db);
+    // 等待队列处理（轮询而非固定休眠，避免负载下偶发失败）
+    int pending = -1;
+    for (int i = 0; i < 50; i++) {
+        pending = sym_async_pending(db);
+        if (pending == 0) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
     if (pending == 0) {
         test_pass("4d: All tasks processed");
 
