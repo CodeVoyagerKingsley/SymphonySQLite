@@ -16,13 +16,13 @@ SymphonySQLite：一个让 SQLite 拥有企业级加密和超快写入速度的 
 - 🛡️ **安全加固** — 密钥内存清零、**XOR 混淆/还原（对称操作，非加密）**：源码编译时混淆内置密钥、运行时混淆 `.key` 文件、`.key` 文件隐藏、路径遍历拦截、错误信息脱敏
 - 🔒 **参数绑定** — `sym_db_exec_params` 防 SQL 注入
 - ⚡ **异步无锁写入队列** — 非阻塞，28x 性能提升
-- 📦 **批量缓冲池** — 自动合并小写入，143x 性能提升
+- 📦 **批量缓冲池** — 自动合并小写入，150x 性能提升
 - 📖 **完整 CRUD** — 增删改 + 三种查询（同步回调 / 异步逐条 / 异步批量）
 - 📊 **查询进度** — 轮询进度结构体，适配 QML/UI
 - 🚀 **SIMD 加速** — SSE4.2 / AVX2
 - 🗺️ **mmap 内存映射 I/O** — 可配置
 - 🔄 **数据库管理** — 在线备份、密钥更换
-- 🧵 **纯 C ABI** — 35 个导出函数，任何语言可调用
+- 🧵 **纯 C ABI** — 40+ 个导出函数，任何语言可调用
 - ✅ **71 项测试** — 全部通过
 
 ### 性能
@@ -248,6 +248,8 @@ SymphonySQLite：一个让 SQLite 拥有企业级加密和超快写入速度的 
  | mmap     | `sym_db_set_mmap_size` `sym_db_get_mmap_size`                |
  | SIMD     | `sym_has_simd`                                               |
  | 错误     | `sym_db_last_error`                                          |
+ | 列级加密 | `sym_col_crypto_create/destroy/encrypt/decrypt/hmac/free_string`, `sym_col_key_generate/rotate/free`, `sym_col_error_string` |
+ | 类型化参数绑定 | `sym_db_bind_params`                                         |
 
 ------
 

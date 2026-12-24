@@ -18,7 +18,7 @@
 - 🚀 **SIMD Acceleration** — SSE4.2 / AVX2
 - 🗺️ **mmap I/O** — Configurable memory-mapped I/O
 - 🔄 **Database Management** — Online backup, key rekeying
-- 🧵 **Pure C ABI** — 35 exported functions, callable from any language
+- 🧵 **Pure C ABI** — 40+ exported functions, callable from any language
 - ✅ **71 Tests** — All passing
 
 ## Performance
@@ -244,6 +244,8 @@
  | mmap          | `sym_db_set_mmap_size` `sym_db_get_mmap_size`                |
  | SIMD          | `sym_has_simd`                                               |
  | Error         | `sym_db_last_error`                                          |
+ | Column Crypto | `sym_col_crypto_create/destroy/encrypt/decrypt/hmac/free_string`, `sym_col_key_generate/rotate/free`, `sym_col_error_string` |
+ | Typed Params  | `sym_db_bind_params`                                         |
 
 ------
 
