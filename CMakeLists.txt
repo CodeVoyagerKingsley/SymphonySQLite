@@ -329,6 +329,41 @@ if(BUILD_TESTS)
 endif()
 
 # ============================================================
+# 列级加密使用示例（需 SymphonyCrypto.dll 运行时存在）
+# ============================================================
+option(BUILD_EXAMPLES "Build usage examples" OFF)
+if(BUILD_EXAMPLES)
+	add_executable(column_crypto_example examples/ColumnCryptoExample.cpp)
+	target_link_libraries(column_crypto_example PRIVATE ${PROJECT_NAME})
+	target_include_directories(column_crypto_example PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/include
+			${CMAKE_CURRENT_BINARY_DIR}/include
+			${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	if(MSVC)
+		target_compile_options(column_crypto_example PRIVATE
+				$<$<CONFIG:Debug>:/MDd>
+				$<$<CONFIG:Release>:/MT>
+				$<$<CONFIG:RelWithDebInfo>:/MT>
+				$<$<CONFIG:MinSizeRel>:/MT>
+		)
+		target_link_libraries(column_crypto_example PRIVATE
+				kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib
+		)
+	else()
+		if(UNIX)
+			target_link_libraries(column_crypto_example PRIVATE pthread dl)
+		elseif(MINGW)
+			target_link_libraries(column_crypto_example PRIVATE pthread)
+			target_link_options(column_crypto_example PRIVATE -Wl,--enable-auto-import)
+		endif()
+	endif()
+	set_target_properties(column_crypto_example PROPERTIES
+			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+	)
+endif()
+
+# ============================================================
 # 密钥生成工具
 # ============================================================
 option(BUILD_KEYGEN "Build RSA key generator tool" ON)

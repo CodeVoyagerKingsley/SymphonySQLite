@@ -4,6 +4,7 @@
 //
 
 #include "SymphonySQLite.h"
+#include "SymColCrypto.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,17 @@
     #include <unistd.h>
 #endif
 
+// 测试用 PEM 密钥（示例演示用，实际应从配置文件/密钥服务加载）
+static const char* EXAMPLE_PUB_PEM = 
+    "-----BEGIN PUBLIC KEY-----\n"
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA...\n"
+    "-----END PUBLIC KEY-----";
+
+static const char* EXAMPLE_PRIV_PEM = 
+    "-----BEGIN PRIVATE KEY-----\n"
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQD...\n"
+    "-----END PRIVATE KEY-----";
+
 // ============================================================
 // 示例 1：基础用法 - 用户密码加密存储
 // ============================================================
@@ -23,22 +35,13 @@ static void example_basic_password_encryption(void) {
     
     // 1. 初始化列加密上下文（模式 3：外部 PEM）
     // 实际应用中从配置文件/密钥管理服务加载
-    const char* pub_pem = 
-        "-----BEGIN PUBLIC KEY-----\n"
-        "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA...\n"
-        "-----END PUBLIC KEY-----";
-    
-    const char* priv_pem = 
-        "-----BEGIN PRIVATE KEY-----\n"
-        "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQD...\n"
-        "-----END PRIVATE KEY-----";
     
     SymColCrypto* pwd_ctx = sym_col_crypto_create(
         "users",           // 表名
         "password",        // 列名
         SYM_COL_KEYMODE_EXTERNAL_PEM,  // 模式 3：外部 PEM
-        pub_pem,
-        priv_pem,
+        EXAMPLE_PUB_PEM,
+        EXAMPLE_PRIV_PEM,
         NULL,              // storageDir (模式 3 不需要)
         NULL               // password (PEM 无密码)
     );
@@ -135,11 +138,11 @@ static void example_multiple_columns(void) {
     
     // 创建多个列加密上下文
     SymColCrypto* pwd_ctx = sym_col_crypto_create("users", "password",
-        SYM_COL_KEYMODE_EXTERNAL_PEM, pub_pem, priv_pem, NULL, NULL);
+        SYM_COL_KEYMODE_EXTERNAL_PEM, EXAMPLE_PUB_PEM, EXAMPLE_PRIV_PEM, NULL, NULL);
     SymColCrypto* email_ctx = sym_col_crypto_create("users", "email",
-        SYM_COL_KEYMODE_EXTERNAL_PEM, pub_pem, priv_pem, NULL, NULL);
+        SYM_COL_KEYMODE_EXTERNAL_PEM, EXAMPLE_PUB_PEM, EXAMPLE_PRIV_PEM, NULL, NULL);
     SymColCrypto* phone_ctx = sym_col_crypto_create("users", "phone",
-        SYM_COL_KEYMODE_EXTERNAL_PEM, pub_pem, priv_pem, NULL, NULL);
+        SYM_COL_KEYMODE_EXTERNAL_PEM, EXAMPLE_PUB_PEM, EXAMPLE_PRIV_PEM, NULL, NULL);
     
     if (!pwd_ctx || !email_ctx || !phone_ctx) {
         printf("❌ 创建上下文失败\n");
@@ -164,6 +167,9 @@ static void example_multiple_columns(void) {
     char* enc_phone = sym_col_encrypt(phone_ctx, phone);
     char* hmac_phone = sym_col_hmac(phone_ctx, phone);
     
+    // 查询示例：通过邮箱 HMAC 查找用户
+    char* query_hmac = nullptr;
+    
     if (!enc_pwd || !hmac_pwd || !enc_email || !hmac_email || !enc_phone || !hmac_phone) {
         printf("❌ 加密失败\n");
         goto cleanup;
@@ -181,8 +187,7 @@ static void example_multiple_columns(void) {
         (const char*[]){"alice", enc_pwd, hmac_pwd, enc_email, hmac_email, enc_phone, hmac_phone}, 7);
     */
     
-    // 查询示例：通过邮箱 HMAC 查找用户
-    char* query_hmac = sym_col_hmac(email_ctx, "alice@example.com");
+    query_hmac = sym_col_hmac(email_ctx, "alice@example.com");
     if (query_hmac) {
         printf("🔍 查询 HMAC: %s\n", query_hmac);
         /*
@@ -250,13 +255,13 @@ static void example_error_handling(void) {
         SYM_COL_KEYMODE_EXTERNAL_PEM, NULL, NULL, NULL, NULL);
     
     if (!ctx) {
-        int err = sym_col_error_string(SYM_COL_ERR_INVALID_PARAM);
+        const char* err = sym_col_error_string(SYM_COL_ERR_INVALID_PARAM);
         printf("✅ 正确捕获参数错误: %s\n", err);
     }
     
     // 2. 解密失败处理（篡改检测）
     SymColCrypto* ctx2 = sym_col_crypto_create("users", "password",
-        SYM_COL_KEYMODE_EXTERNAL_PEM, pub_pem, priv_pem, NULL, NULL);
+        SYM_COL_KEYMODE_EXTERNAL_PEM, EXAMPLE_PUB_PEM, EXAMPLE_PRIV_PEM, NULL, NULL);
     
     if (ctx2) {
         // 篡改密文
