@@ -11,6 +11,7 @@ All notable changes to SymphonySQLite are documented here.
 - 18 standalone test executables + `SYMPHONY_TEST_DIR` process isolation for parallel CTest | 18 个独立测试可执行 + `SYMPHONY_TEST_DIR` 进程级隔离，支持并行 CTest
 - GitHub Actions CI (Linux GCC + Windows MinGW64, `ctest -j4`, ASan/UBSan, coverage, Doxygen Pages) | GitHub Actions CI（Linux GCC + Windows MinGW64、并行测试、Sanitizer、覆盖率、Doxygen Pages）
 - `scripts/query_docs.py` for querying `docs/api_index.json` | 新增 `scripts/query_docs.py` 查询 API 索引
+- ADR-013 self-describing encryption mode: `.sym` sidecar + `_sym_enc_meta` system table, `SymEncryptMode`/`SymEncryptConfig`/`SymEncryptedColumnInfo`, error codes 8-12, and `sym_db_create_ex`/`sym_db_open_ex`/`sym_db_get_encrypt_mode`/`sym_db_set_encrypted_column`/`sym_db_list_encrypted_columns`/`sym_free_encrypted_columns` | ADR-013 加密模式自描述：`.sym` sidecar + `_sym_enc_meta` 系统表、模式枚举/配置结构、错误码 8-12 与 6 个新 API
 
 ### Changed
 - Bumped `SYMPHONY_ENABLE_COL_CRYPTO` default to ON; whole-db encryption still uses OpenSSL + sqlite3mc directly | 列级加密默认开启；整库加密仍直接使用 OpenSSL + sqlite3mc
@@ -25,7 +26,7 @@ All notable changes to SymphonySQLite are documented here.
 - Compile-time PLACEHOLDER guard for built-in RSA keys (NEVER-018) | 内置 RSA 密钥占位符编译期拦截（NEVER-018）
 
 ### Verification
-- `ctest -C Debug -j4`: 20/20 passing (18 standalone + aggregate + column crypto) | 20/20 全通过
+- `ctest -C Debug -j4`: 21/21 passing (19 standalone + aggregate + column crypto; 30 assertions + 9 col crypto) | 21/21 全通过（30 断言 + 9 列加密）
 - 19 independent tests parallel 11.3s vs ~33s serial | 19 项独立测试并行 11.3s（串行约 33s）
 - Project sources compile with zero warnings | 自研源码零编译警告
 

@@ -30,6 +30,11 @@ typedef enum {
     SYM_ERR_BUSY = 5, /**< 数据库忙 */
     SYM_ERR_NOT_FOUND = 6, /**< 资源不存在 */
     SYM_ERR_INTERNAL = 7, /**< 内部错误 */
+    SYM_ERR_NOT_SYMPHONY_DB = 8, /**< .sym 元数据魔数无效 */
+    SYM_ERR_VERSION_TOO_NEW = 9, /**< .sym 元数据版本高于当前支持 */
+    SYM_ERR_KEY_MISMATCH = 10, /**< 主密钥校验失败 */
+    SYM_ERR_MODE_MISMATCH = 11, /**< 指定模式与 .sym 记录不一致 */
+    SYM_ERR_METADATA = 12, /**< 加密模式/列元数据读写失败 */
     SYM_ERR_USER_RESERVED = 100 /**< >=100 预留给用户自定义扩展 */
 } SymphonyError;
 
@@ -356,6 +361,75 @@ SYMPHONYSQLITE_EXPORT void sym_col_key_free(const char* table, const char* colum
 SYMPHONYSQLITE_EXPORT const char* sym_col_crypto_last_error(SymColCrypto* ctx);
 
 #endif // SYMPHONY_HAS_COL_CRYPTO
+
+// ============================================================
+// 加密模式自描述（ADR-013：.sym sidecar + _sym_enc_meta 系统表）
+// ============================================================
+
+typedef enum {
+    SYM_MODE_WHOLE_DB = 0, /**< 整库加密（含旧库无 .sym 的兼容模式） */
+    SYM_MODE_COLUMN = 1,   /**< 指定列加密 */
+    SYM_MODE_TABLE = 2,    /**< 整表加密 */
+    SYM_MODE_HYBRID = 3    /**< 混合模式：整库 + 敏感列 */
+} SymEncryptMode;
+
+typedef struct {
+    SymEncryptMode mode;       /**< 请求的模式；0 表示按 .sym 记录自动识别 */
+    const char *master_key;    /**< 主密钥（key_mode=0 时用作 AES 密钥；其余用于校验） */
+    int master_key_len;        /**< 主密钥长度 */
+    const char *storage_dir;   /**< key_mode=1 本地 RSA 私钥目录 */
+    const char *private_key_pem; /**< key_mode=3 外部 PEM 私钥 */
+    const char *sym_path;      /**< 可选 .sym 路径；NULL 则使用 <db_path>.sym */
+} SymEncryptConfig;
+
+typedef struct {
+    char *table_name;          /**< 表名 */
+    char *column_name;         /**< 列名；NULL 表示整表加密 */
+    int key_version;           /**< 密钥版本 */
+    int key_mode;              /**< 密钥模式 (0-3) */
+    char *created_at;          /**< 创建时间 */
+} SymEncryptedColumnInfo;
+
+/** 创建带 .sym 自描述元数据的数据库（配合 key_mode 选择底层创建入口） */
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_ex(
+    const char *path,
+    const SymEncryptConfig *config,
+    int key_mode,
+    SymphonyDB **outDB
+);
+
+/** 按 .sym 自动识别模式并打开；无 .sym 时按旧库 MODE_WHOLE_DB 兼容打开 */
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_ex(
+    const char *path,
+    const SymEncryptConfig *config,
+    SymphonyDB **outDB
+);
+
+/** 获取当前数据库加密模式 */
+SYMPHONYSQLITE_EXPORT SymEncryptMode sym_db_get_encrypt_mode(SymphonyDB *db);
+
+/** 登记列/表级加密元数据到 _sym_enc_meta */
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_set_encrypted_column(
+    SymphonyDB *db,
+    const char *table_name,
+    const char *column_name,
+    int key_version,
+    int key_mode,
+    const char *public_pem
+);
+
+/** 枚举 _sym_enc_meta 中的加密列/表信息；返回数量，*out_columns 需由 sym_free_encrypted_columns 释放 */
+SYMPHONYSQLITE_EXPORT int sym_db_list_encrypted_columns(
+    SymphonyDB *db,
+    SymEncryptedColumnInfo **out_columns,
+    size_t *out_count
+);
+
+/** 释放 sym_db_list_encrypted_columns 返回的信息数组 */
+SYMPHONYSQLITE_EXPORT void sym_free_encrypted_columns(
+    SymEncryptedColumnInfo *columns,
+    size_t count
+);
 
 // ============================================================
 // 错误信息

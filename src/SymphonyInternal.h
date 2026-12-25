@@ -11,6 +11,8 @@
 #include <thread>
 #include <memory>
 
+#include "SymphonySQLite.h"
+
 extern "C" {
 #include "sqlite3mc_amalgamation.h"
 }
@@ -42,11 +44,12 @@ struct SymphonyDB {
     std::shared_ptr<ReaderContext> reader;
 
     int keyMode;
+    SymEncryptMode encryptMode;
     std::string storageDir;
     std::string aesKeyPlain;
     std::string externalPrivateKeyPEM;
     SymphonyDB() : handle(nullptr), asyncQueue(nullptr), bufferPool(nullptr),
-                   reader(nullptr), keyMode(-1) {}
+                   reader(nullptr), keyMode(-1), encryptMode(SYM_MODE_WHOLE_DB) {}
 };
 
 // 内部函数声明（不暴露于公共 C ABI）

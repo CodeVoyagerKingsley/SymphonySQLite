@@ -31,6 +31,9 @@ extern "C" {
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 #include <openssl/err.h>
+#include <openssl/sha.h>
+#include <openssl/hmac.h>
+#include <openssl/crypto.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1473,6 +1476,452 @@ SYMPHONYSQLITE_EXPORT SymQueryProgress sym_query_progress(SymphonyDB *db) {
     p.finished = db->reader->progressFinished;
     p.errorCode = db->reader->progressErrorCode;
     return p;
+}
+
+// ============================================================
+// 加密模式自描述（ADR-013：.sym sidecar + _sym_enc_meta 系统表）
+// ============================================================
+
+static const char *SYM_SIDECAR_MAGIC = "SYMSYM01";
+static const uint16_t SYM_SIDECAR_VERSION = 1;
+// 8(magic) + 2(ver) + 1(mode) + 1(keyMode) + 6(reserved) + 16(salt) + 16(keyHash) + 2(wrappedLen) + 32(hmac)
+static const size_t SYM_SIDECAR_FIXED = 84;
+
+struct SymSidecar {
+    uint16_t version = 0;
+    uint8_t mode = 0;
+    uint8_t keyMode = 0;
+    unsigned char salt[16] = {0};
+    unsigned char keyHash[16] = {0};
+    std::vector<unsigned char> wrappedKey;
+};
+
+static std::string symSidecarPath(const char *dbPath, const SymEncryptConfig *config) {
+    if (config && config->sym_path && *config->sym_path) return std::string(config->sym_path);
+    return std::string(dbPath) + ".sym";
+}
+
+static void putU16LE(unsigned char *p, uint16_t v) {
+    p[0] = (unsigned char)(v & 0xFF);
+    p[1] = (unsigned char)((v >> 8) & 0xFF);
+}
+
+static uint16_t getU16LE(const unsigned char *p) {
+    return (uint16_t)(p[0] | (p[1] << 8));
+}
+
+static void computeSymKeyHash(const unsigned char *salt, const unsigned char *key, size_t keyLen,
+                              unsigned char outHash[16]) {
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digestLen = 0;
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    if (!ctx) return;
+    if (EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) == 1 &&
+        EVP_DigestUpdate(ctx, salt, 16) == 1 &&
+        EVP_DigestUpdate(ctx, key, keyLen) == 1 &&
+        EVP_DigestFinal_ex(ctx, digest, &digestLen) == 1 && digestLen >= 16) {
+        memcpy(outHash, digest, 16);
+    }
+    memset(digest, 0, sizeof(digest));
+    EVP_MD_CTX_free(ctx);
+}
+
+static void computeSymHmac(const unsigned char *key, size_t keyLen,
+                           const unsigned char *data, size_t dataLen,
+                           unsigned char outHmac[32]) {
+    unsigned int len = 0;
+    HMAC(EVP_sha256(), key, (int)keyLen, data, dataLen, outHmac, &len);
+}
+
+// 解析用于 .sym 校验的 master key：优先 config->master_key，否则按 keyMode 取私钥材料
+static std::vector<unsigned char> resolveSymMasterKey(const SymEncryptConfig *config, int keyMode) {
+    std::vector<unsigned char> key;
+    if (config && config->master_key && config->master_key_len > 0) {
+        key.assign(config->master_key, config->master_key + config->master_key_len);
+        return key;
+    }
+    std::string pem;
+    if (keyMode == 1 && config && config->storage_dir) {
+        pem = readFile((std::string(config->storage_dir) + "/private.pem").c_str());
+    } else if (keyMode == 2) {
+        pem = loadBuiltinPrivateKey();
+    } else if (keyMode == 3 && config && config->private_key_pem) {
+        pem = config->private_key_pem;
+    }
+    key.assign(pem.begin(), pem.end());
+    return key;
+}
+
+static bool writeSymSidecar(const char *dbPath, const SymEncryptConfig *config,
+                            int keyMode, const std::vector<unsigned char> &masterKey,
+                            const unsigned char *wrapped, size_t wrappedLen) {
+    if (wrappedLen > 0xFFFF) return false;
+    std::vector<unsigned char> body;
+    body.reserve(SYM_SIDECAR_FIXED + wrappedLen);
+    body.insert(body.end(), SYM_SIDECAR_MAGIC, SYM_SIDECAR_MAGIC + 8);
+
+    unsigned char u16[2];
+    putU16LE(u16, SYM_SIDECAR_VERSION);
+    body.insert(body.end(), u16, u16 + 2);
+    body.push_back((unsigned char)(config->mode));
+    body.push_back((unsigned char)keyMode);
+    body.insert(body.end(), 6, 0);
+
+    unsigned char salt[16];
+    if (RAND_bytes(salt, 16) != 1) return false;
+    body.insert(body.end(), salt, salt + 16);
+
+    unsigned char keyHash[16];
+    computeSymKeyHash(salt, masterKey.data(), masterKey.size(), keyHash);
+    body.insert(body.end(), keyHash, keyHash + 16);
+
+    putU16LE(u16, (uint16_t)wrappedLen);
+    body.insert(body.end(), u16, u16 + 2);
+    if (wrappedLen > 0 && wrapped) body.insert(body.end(), wrapped, wrapped + wrappedLen);
+
+    unsigned char hmac[32];
+    computeSymHmac(masterKey.data(), masterKey.size(), body.data(), body.size(), hmac);
+    body.insert(body.end(), hmac, hmac + 32);
+
+    std::string path = symSidecarPath(dbPath, config);
+    FILE *f = fopen(path.c_str(), "wb");
+    if (!f) return false;
+    size_t written = fwrite(body.data(), 1, body.size(), f);
+    fflush(f);
+    fclose(f);
+    memset(salt, 0, sizeof(salt));
+    return written == body.size();
+}
+
+// 仅读取文件头模式字段，不校验密钥（用于在校验前确定 key_mode）
+static SymphonyError peekSymSidecar(const char *dbPath, const SymEncryptConfig *config,
+                                    uint8_t *outMode, uint8_t *outKeyMode) {
+    std::string path = symSidecarPath(dbPath, config);
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return SYM_ERR_NOT_FOUND;
+    unsigned char head[12];
+    size_t got = fread(head, 1, sizeof(head), f);
+    fclose(f);
+    if (got != sizeof(head)) return SYM_ERR_NOT_SYMPHONY_DB;
+    if (memcmp(head, SYM_SIDECAR_MAGIC, 8) != 0) return SYM_ERR_NOT_SYMPHONY_DB;
+    uint16_t version = getU16LE(head + 8);
+    if (version > SYM_SIDECAR_VERSION) return SYM_ERR_VERSION_TOO_NEW;
+    if (head[10] > SYM_MODE_HYBRID || head[11] > 3) return SYM_ERR_METADATA;
+    *outMode = head[10];
+    *outKeyMode = head[11];
+    return SYM_OK;
+}
+
+static SymphonyError readSymSidecar(const char *dbPath, const SymEncryptConfig *config,
+                                    const std::vector<unsigned char> &masterKey,
+                                    SymSidecar *out) {
+    std::string path = symSidecarPath(dbPath, config);
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return SYM_ERR_NOT_FOUND;
+
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size < (long)SYM_SIDECAR_FIXED) { fclose(f); return SYM_ERR_NOT_SYMPHONY_DB; }
+
+    std::vector<unsigned char> buf((size_t)size);
+    if (fread(buf.data(), 1, (size_t)size, f) != (size_t)size) { fclose(f); return SYM_ERR_METADATA; }
+    fclose(f);
+
+    if (memcmp(buf.data(), SYM_SIDECAR_MAGIC, 8) != 0) return SYM_ERR_NOT_SYMPHONY_DB;
+    uint16_t version = getU16LE(buf.data() + 8);
+    if (version > SYM_SIDECAR_VERSION) return SYM_ERR_VERSION_TOO_NEW;
+
+    uint8_t mode = buf[10];
+    uint8_t keyMode = buf[11];
+    if (mode > SYM_MODE_HYBRID || keyMode > 3) return SYM_ERR_METADATA;
+
+    size_t wrappedLen = getU16LE(buf.data() + 50);
+    if (size != (long)(SYM_SIDECAR_FIXED + wrappedLen)) return SYM_ERR_METADATA;
+
+    // 校验主密钥哈希（抗篡改 + 防错密钥）
+    unsigned char calcHash[16];
+    computeSymKeyHash(buf.data() + 18, masterKey.data(), masterKey.size(), calcHash);
+    if (CRYPTO_memcmp(calcHash, buf.data() + 34, 16) != 0) {
+        return SYM_ERR_KEY_MISMATCH;
+    }
+
+    // 校验整体 HMAC
+    unsigned char calcHmac[32];
+    computeSymHmac(masterKey.data(), masterKey.size(), buf.data(), (size_t)size - 32, calcHmac);
+    if (CRYPTO_memcmp(calcHmac, buf.data() + (size_t)size - 32, 32) != 0) {
+        return SYM_ERR_METADATA;
+    }
+
+    out->version = version;
+    out->mode = mode;
+    out->keyMode = keyMode;
+    memcpy(out->salt, buf.data() + 18, 16);
+    memcpy(out->keyHash, buf.data() + 34, 16);
+    out->wrappedKey.assign(buf.begin() + 52, buf.begin() + 52 + wrappedLen);
+    return SYM_OK;
+}
+
+static SymphonyError ensureEncMetaTable(SymphonyDB *db) {
+    if (!db || !db->handle) return SYM_ERR_INTERNAL;
+    const char *sql =
+        "CREATE TABLE IF NOT EXISTS _sym_enc_meta ("
+        "table_name TEXT NOT NULL,"
+        "column_name TEXT,"
+        "key_version INTEGER NOT NULL DEFAULT 1,"
+        "key_mode INTEGER,"
+        "public_pem TEXT,"
+        "created_at TEXT DEFAULT (datetime('now')),"
+        "PRIMARY KEY (table_name, column_name, key_version));";
+    char *errMsg = nullptr;
+    if (sqlite3_exec(db->handle, sql, nullptr, nullptr, &errMsg) != SQLITE_OK) {
+        db->lastError = errMsg ? errMsg : "Failed to create _sym_enc_meta";
+        sqlite3_free(errMsg);
+        return SYM_ERR_METADATA;
+    }
+    sqlite3_exec(db->handle, "CREATE INDEX IF NOT EXISTS idx_sym_enc_meta_table "
+                             "ON _sym_enc_meta(table_name)", nullptr, nullptr, nullptr);
+    return SYM_OK;
+}
+
+static std::string derivePublicPemFromPrivate(const char *privatePem) {
+    if (!privatePem) return "";
+    BIO *bio = BIO_new_mem_buf(privatePem, -1);
+    if (!bio) return "";
+    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
+    BIO_free(bio);
+    if (!pkey) return "";
+    BIO *out = BIO_new(BIO_s_mem());
+    if (!out) { EVP_PKEY_free(pkey); return ""; }
+    bool ok = PEM_write_bio_PUBKEY(out, pkey) == 1;
+    EVP_PKEY_free(pkey);
+    if (!ok) { BIO_free(out); return ""; }
+    char *data = nullptr;
+    long len = BIO_get_mem_data(out, &data);
+    std::string pem(data, (size_t)len);
+    BIO_free(out);
+    return pem;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_ex(
+    const char *path, const SymEncryptConfig *config, int key_mode, SymphonyDB **outDB) {
+    if (!path || !outDB || key_mode < 0 || key_mode > 3) return SYM_ERR_INTERNAL;
+    SymEncryptConfig defaultCfg = {};
+    if (!config) config = &defaultCfg;
+    if (config->mode < SYM_MODE_WHOLE_DB || config->mode > SYM_MODE_HYBRID) return SYM_ERR_METADATA;
+
+    SymphonyDB *db = nullptr;
+    SymphonyError err = SYM_ERR_INTERNAL;
+    switch (key_mode) {
+        case 0:
+            if (!config->master_key || config->master_key_len <= 0) return SYM_ERR_KEY;
+            err = sym_db_open(path, config->master_key, config->master_key_len, &db);
+            break;
+        case 1:
+            err = sym_db_create_encrypted(path,
+                                          config->storage_dir ? config->storage_dir : "rsa_keys",
+                                          nullptr, &db);
+            break;
+        case 2:
+            err = sym_db_create_builtin(path, &db);
+            break;
+        case 3: {
+            std::string pubPem = derivePublicPemFromPrivate(config->private_key_pem);
+            if (pubPem.empty()) return SYM_ERR_KEY;
+            err = sym_db_create_with_pem(path, pubPem.c_str(), config->private_key_pem, &db);
+            break;
+        }
+    }
+    if (err != SYM_OK || !db) return err;
+
+    if (config->mode != SYM_MODE_WHOLE_DB) {
+        err = ensureEncMetaTable(db);
+        if (err != SYM_OK) { sym_db_close(db); return err; }
+    }
+
+    std::vector<unsigned char> masterKey = resolveSymMasterKey(config, key_mode);
+    if (masterKey.empty()) { sym_db_close(db); return SYM_ERR_KEY; }
+
+    std::vector<unsigned char> wrapped;
+    if (key_mode != 0) {
+        unsigned char *cipher = nullptr;
+        size_t cipherLen = 0;
+        if (readEncryptedKeyFromFile(path, &cipher, &cipherLen)) {
+            wrapped.assign(cipher, cipher + cipherLen);
+            free(cipher);
+        }
+    }
+    if (!writeSymSidecar(path, config, key_mode, masterKey, wrapped.data(), wrapped.size())) {
+        sym_db_close(db);
+        return SYM_ERR_METADATA;
+    }
+    memset(masterKey.data(), 0, masterKey.size());
+    db->encryptMode = config->mode;
+    *outDB = db;
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_ex(
+    const char *path, const SymEncryptConfig *config, SymphonyDB **outDB) {
+    if (!path || !outDB) return SYM_ERR_INTERNAL;
+    SymEncryptConfig defaultCfg = {};
+    if (!config) config = &defaultCfg;
+
+    std::string sidecar = symSidecarPath(path, config);
+    FILE *probe = fopen(sidecar.c_str(), "rb");
+    bool hasSidecar = (probe != nullptr);
+    if (probe) fclose(probe);
+
+    // 兼容路径：旧库无 .sym，按 MODE_WHOLE_DB 识别
+    if (!hasSidecar) {
+        if (config->mode != 0 && config->mode != SYM_MODE_WHOLE_DB) return SYM_ERR_MODE_MISMATCH;
+        SymphonyDB *db = nullptr;
+        SymphonyError err;
+        if (config->master_key && config->master_key_len > 0) {
+            err = sym_db_open(path, config->master_key, config->master_key_len, &db);
+        } else {
+            err = sym_db_open_encrypted(path,
+                                        config->storage_dir ? config->storage_dir : "rsa_keys",
+                                        nullptr, &db);
+        }
+        if (err != SYM_OK) return err;
+        db->encryptMode = SYM_MODE_WHOLE_DB;
+        *outDB = db;
+        return SYM_OK;
+    }
+
+    uint8_t fileMode = 0, fileKeyMode = 0;
+    SymphonyError err = peekSymSidecar(path, config, &fileMode, &fileKeyMode);
+    if (err != SYM_OK) return err;
+    if (config->mode != 0 && config->mode != (SymEncryptMode)fileMode) {
+        return SYM_ERR_MODE_MISMATCH;
+    }
+
+    std::vector<unsigned char> masterKey = resolveSymMasterKey(config, fileKeyMode);
+    SymSidecar sidecarInfo;
+    err = readSymSidecar(path, config, masterKey, &sidecarInfo);
+    memset(masterKey.data(), 0, masterKey.size());
+    if (err != SYM_OK) return err;
+
+    SymphonyDB *db = nullptr;
+    switch (sidecarInfo.keyMode) {
+        case 0:
+            err = sym_db_open(path, config->master_key, config->master_key_len, &db);
+            break;
+        case 1:
+            err = sym_db_open_encrypted(path,
+                                        config->storage_dir ? config->storage_dir : "rsa_keys",
+                                        nullptr, &db);
+            break;
+        case 2:
+            err = sym_db_open_builtin(path, &db);
+            break;
+        case 3: {
+            const char *pem = config->private_key_pem ? config->private_key_pem : config->master_key;
+            err = sym_db_open_with_pem(path, pem, &db);
+            break;
+        }
+    }
+    if (err != SYM_OK || !db) return err;
+
+    db->encryptMode = (SymEncryptMode)sidecarInfo.mode;
+    if (db->encryptMode != SYM_MODE_WHOLE_DB) {
+        err = ensureEncMetaTable(db);
+        if (err != SYM_OK) { sym_db_close(db); return err; }
+    }
+    *outDB = db;
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT SymEncryptMode sym_db_get_encrypt_mode(SymphonyDB *db) {
+    return db ? db->encryptMode : SYM_MODE_WHOLE_DB;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_set_encrypted_column(
+    SymphonyDB *db, const char *table_name, const char *column_name,
+    int key_version, int key_mode, const char *public_pem) {
+    if (!db || !db->handle || !table_name || key_version <= 0) return SYM_ERR_INTERNAL;
+    SymphonyError err = ensureEncMetaTable(db);
+    if (err != SYM_OK) return err;
+
+    const char *sql =
+        "INSERT OR REPLACE INTO _sym_enc_meta "
+        "(table_name, column_name, key_version, key_mode, public_pem) VALUES (?, ?, ?, ?, ?)";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db->handle, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        db->lastError = sqlite3_errmsg(db->handle);
+        return SYM_ERR_SQL;
+    }
+    sqlite3_bind_text(stmt, 1, table_name, -1, SQLITE_TRANSIENT);
+    if (column_name) sqlite3_bind_text(stmt, 2, column_name, -1, SQLITE_TRANSIENT);
+    else sqlite3_bind_null(stmt, 2);
+    sqlite3_bind_int(stmt, 3, key_version);
+    sqlite3_bind_int(stmt, 4, key_mode);
+    if (public_pem) sqlite3_bind_text(stmt, 5, public_pem, -1, SQLITE_TRANSIENT);
+    else sqlite3_bind_null(stmt, 5);
+
+    int rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        db->lastError = sqlite3_errmsg(db->handle);
+        return SYM_ERR_SQL;
+    }
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT int sym_db_list_encrypted_columns(
+    SymphonyDB *db, SymEncryptedColumnInfo **out_columns, size_t *out_count) {
+    if (!out_columns || !out_count) return 0;
+    *out_columns = nullptr;
+    *out_count = 0;
+    if (!db || !db->handle) return 0;
+
+    const char *sql = "SELECT table_name, column_name, key_version, key_mode, created_at "
+                      "FROM _sym_enc_meta ORDER BY table_name, column_name, key_version";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db->handle, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return 0; // 无 _sym_enc_meta 表（旧库或 MODE_WHOLE_DB）
+    }
+
+    size_t count = 0;
+    while (sqlite3_step(stmt) == SQLITE_ROW) count++;
+    sqlite3_reset(stmt);
+
+    if (count == 0) { sqlite3_finalize(stmt); return 0; }
+    SymEncryptedColumnInfo *arr = (SymEncryptedColumnInfo *)calloc(count, sizeof(*arr));
+    if (!arr) { sqlite3_finalize(stmt); return 0; }
+
+    size_t i = 0;
+    while (i < count && sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char *t = sqlite3_column_text(stmt, 0);
+        const unsigned char *c = sqlite3_column_text(stmt, 1);
+        const unsigned char *at = sqlite3_column_text(stmt, 4);
+        arr[i].table_name = t ? strdup((const char *)t) : nullptr;
+        arr[i].column_name = c ? strdup((const char *)c) : nullptr; // NULL = 整表加密
+        arr[i].key_version = sqlite3_column_int(stmt, 2);
+        arr[i].key_mode = sqlite3_column_int(stmt, 3);
+        arr[i].created_at = at ? strdup((const char *)at) : nullptr;
+        i++;
+    }
+    sqlite3_finalize(stmt);
+
+    if (i != count) {
+        sym_free_encrypted_columns(arr, i);
+        return 0;
+    }
+    *out_columns = arr;
+    *out_count = count;
+    return (int)count;
+}
+
+SYMPHONYSQLITE_EXPORT void sym_free_encrypted_columns(SymEncryptedColumnInfo *columns, size_t count) {
+    if (!columns) return;
+    for (size_t i = 0; i < count; i++) {
+        free(columns[i].table_name);
+        free(columns[i].column_name);
+        free(columns[i].created_at);
+    }
+    free(columns);
 }
 
 // ============================================================

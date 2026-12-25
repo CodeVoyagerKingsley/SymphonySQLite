@@ -111,6 +111,8 @@ static inline void test_cleanupFile(const char *name) {
     std::remove(db.c_str());
     std::remove(keyPath(name).c_str());
     std::remove((db + ".key").c_str());
+    std::remove((db + ".sym").c_str());
+    std::remove((std::string(TEST_DIR) + "/" + name + ".sym").c_str());
     std::remove((db + "-wal").c_str());
     std::remove((db + "-shm").c_str());
     std::remove((db + "-journal").c_str());

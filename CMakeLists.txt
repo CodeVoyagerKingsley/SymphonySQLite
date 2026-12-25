@@ -358,6 +358,7 @@ if(BUILD_TESTS)
 				test_16_external_pem
 				test_17_version
 				test_18_async_drain
+				test_19_encrypt_mode
 		)
 		foreach(t ${SINGLE_TEST_NAMES})
 			set(src "test/${t}.cpp")

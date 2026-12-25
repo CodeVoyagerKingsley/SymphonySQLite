@@ -32,6 +32,7 @@ int run_test_15_multithread(int *passed, int *failed);
 int run_test_16_external_pem(int *passed, int *failed);
 int run_test_17_version(int *passed, int *failed);
 int run_test_18_async_drain(int *passed, int *failed);
+int run_test_19_encrypt_mode(int *passed, int *failed);
 
 // ============================================================
 // 测试注册表（名称 -> 入口函数）
@@ -61,6 +62,7 @@ static TestEntry g_tests[] = {
     {"test_16_external_pem",      (TestEntryFunc)run_test_16_external_pem},
     {"test_17_version",           (TestEntryFunc)run_test_17_version},
     {"test_18_async_drain",       (TestEntryFunc)run_test_18_async_drain},
+    {"test_19_encrypt_mode",      (TestEntryFunc)run_test_19_encrypt_mode},
 };
 
 static const int g_testCount = sizeof(g_tests) / sizeof(g_tests[0]);
