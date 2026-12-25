@@ -18,6 +18,7 @@
 #include <sstream>
 #include <cstdio>
 #include <vector>
+#include <memory>
 
 // sqlite3mc 头文件
 extern "C" {
@@ -125,12 +126,12 @@ static bool rsaEncrypt(const unsigned char *plain, int plainLen,
         EVP_PKEY_CTX_set_rsa_oaep_md(ctx, EVP_sha256()) > 0) {
         size_t outLenTemp = 0;
         if (EVP_PKEY_encrypt(ctx, nullptr, &outLenTemp, plain, plainLen) > 0) {
-            *outCipher = (unsigned char *) malloc(outLenTemp);
-            if (EVP_PKEY_encrypt(ctx, *outCipher, &outLenTemp, plain, plainLen) > 0) {
+            std::unique_ptr<unsigned char, decltype(&free)> buf(
+                (unsigned char *) malloc(outLenTemp), &free);
+            if (buf && EVP_PKEY_encrypt(ctx, buf.get(), &outLenTemp, plain, plainLen) > 0) {
+                *outCipher = buf.release();
                 *outLen = outLenTemp;
                 ok = true;
-            } else {
-                free(*outCipher);
             }
         }
     }
@@ -162,13 +163,12 @@ static bool rsaDecrypt(const unsigned char *cipher, size_t cipherLen,
         EVP_PKEY_CTX_set_rsa_oaep_md(ctx, EVP_sha256()) > 0) {
         size_t outLenTemp = 0;
         if (EVP_PKEY_decrypt(ctx, nullptr, &outLenTemp, cipher, cipherLen) > 0) {
-            *outPlain = (unsigned char *) malloc(outLenTemp);
-            if (EVP_PKEY_decrypt(ctx, *outPlain, &outLenTemp, cipher, cipherLen) > 0) {
+            std::unique_ptr<unsigned char, decltype(&free)> buf(
+                (unsigned char *) malloc(outLenTemp), &free);
+            if (buf && EVP_PKEY_decrypt(ctx, buf.get(), &outLenTemp, cipher, cipherLen) > 0) {
+                *outPlain = buf.release();
                 *outLen = outLenTemp;
                 ok = true;
-            } else {
-                free(*outPlain);
-                *outPlain = nullptr;
             }
         }
     }
@@ -228,14 +228,17 @@ static bool readEncryptedKeyFromFile(const char* dbPath,
     if (memcmp(magic, FILE_MAGIC_END, 4) != 0) { fclose(f); return false; }
 
     size_t cipherLen = size - 8;
-    *outCipher = (unsigned char*)malloc(cipherLen);
-    if (!*outCipher) { fclose(f); return false; }
-    fread(*outCipher, 1, cipherLen, f);
+    std::unique_ptr<unsigned char, decltype(&free)> buf(
+        (unsigned char*)malloc(cipherLen), &free);
+    if (!buf) { fclose(f); return false; }
+    size_t got = fread(buf.get(), 1, cipherLen, f);
     fclose(f);
+    if (got != cipherLen) return false;
 
     // XOR 混淆/还原（对称操作，非加密）
-    xorObfuscate(*outCipher, cipherLen);
+    xorObfuscate(buf.get(), cipherLen);
 
+    *outCipher = buf.release();
     *outLen = cipherLen;
     return true;
 }

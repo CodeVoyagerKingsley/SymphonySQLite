@@ -70,19 +70,8 @@ static const int g_testCount = sizeof(g_tests) / sizeof(g_tests[0]);
 // ============================================================
 
 int main() {
-    // 注册测试用的业务表（全局 Schema，仅设置一次）
-    sym_db_set_schema(R"SQL(
-        CREATE TABLE IF NOT EXISTS test1 (id INTEGER PRIMARY KEY, value TEXT);
-        CREATE TABLE IF NOT EXISTS test2 (id INTEGER PRIMARY KEY, data TEXT);
-        CREATE TABLE IF NOT EXISTS test3 (id INTEGER PRIMARY KEY, info TEXT);
-        CREATE TABLE IF NOT EXISTS async_test (id INTEGER PRIMARY KEY, value INTEGER);
-        CREATE TABLE IF NOT EXISTS buf_test (id INTEGER PRIMARY KEY, data TEXT);
-        CREATE TABLE IF NOT EXISTS mmap_test (id INTEGER, data TEXT);
-        CREATE TABLE IF NOT EXISTS simd_test (id INTEGER, data TEXT);
-    )SQL");
-
-    test_makeDir(TEST_DIR);
-    test_makeDir(RSA_DIR);
+    // 注册测试用的业务表与目录（全局 Schema，仅设置一次）
+    test_setup_env();
 
     int totalPassed = 0;
     int totalFailed = 0;

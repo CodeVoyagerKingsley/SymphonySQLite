@@ -290,41 +290,86 @@ if(BUILD_TESTS)
 	)
 	add_test(NAME test_col_crypto COMMAND test_col_crypto)
 	
-	# 原有测试（拆分版：test_main.cpp 骨架 + test_*.cpp 独立测试文件）
-	file(GLOB TEST_SOURCES "test/test_*.cpp")
-	if(TEST_SOURCES)
-		add_executable(SymphonySQLiteTests test/test_main.cpp ${TEST_SOURCES})
-		target_link_libraries(SymphonySQLiteTests PRIVATE ${PROJECT_NAME})
-
-		target_include_directories(SymphonySQLiteTests PRIVATE
+	# 通用测试目标配置（汇总入口与单测试可执行共用）
+	function(sym_configure_test_target tgt)
+		target_include_directories(${tgt} PRIVATE
 				${CMAKE_CURRENT_SOURCE_DIR}/src
 				${SQLITE3MC_ROOT}
 		)
-
-		target_compile_definitions(SymphonySQLiteTests PRIVATE SYMPHONYSQLITE_LIBRARY)
-
+		target_compile_definitions(${tgt} PRIVATE SYMPHONYSQLITE_LIBRARY)
 		if(MSVC)
-			target_compile_options(SymphonySQLiteTests PRIVATE
+			target_compile_options(${tgt} PRIVATE
 					$<$<CONFIG:Debug>:/MDd>
 					$<$<CONFIG:Release>:/MT>
 					$<$<CONFIG:RelWithDebInfo>:/MT>
 					$<$<CONFIG:MinSizeRel>:/MT>
 			)
-			target_link_libraries(SymphonySQLiteTests PRIVATE
+			target_link_libraries(${tgt} PRIVATE
 					kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib
 			)
 		else()
 			if(UNIX)
-				target_link_libraries(SymphonySQLiteTests PRIVATE pthread dl)
+				target_link_libraries(${tgt} PRIVATE pthread dl)
 			elseif(MINGW)
-				target_link_libraries(SymphonySQLiteTests PRIVATE pthread)
+				target_link_libraries(${tgt} PRIVATE pthread)
+				target_link_options(${tgt} PRIVATE -Wl,--enable-auto-import)
 			endif()
 		endif()
-
-		set_target_properties(SymphonySQLiteTests PROPERTIES
+		set_target_properties(${tgt} PROPERTIES
 				RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 		)
+	endfunction()
+
+	# 原有测试（拆分版：test_main.cpp 骨架 + test_*.cpp 独立测试文件）
+	file(GLOB TEST_SOURCES "test/test_*.cpp")
+	list(FILTER TEST_SOURCES EXCLUDE REGEX "test/test_(main|single_main)\\.cpp$")
+	if(TEST_SOURCES)
+		add_executable(SymphonySQLiteTests test/test_main.cpp ${TEST_SOURCES})
+		target_link_libraries(SymphonySQLiteTests PRIVATE ${PROJECT_NAME})
+		sym_configure_test_target(SymphonySQLiteTests)
 		add_test(NAME SymphonySQLiteTests COMMAND SymphonySQLiteTests)
+	endif()
+
+	# 06-TEST-SPLIT 阶段 4：每组测试生成独立可执行，供 ctest -jN 并行运行
+	option(SYMPHONY_BUILD_SINGLE_TESTS "Build standalone executables for each test group" ON)
+	if(SYMPHONY_BUILD_SINGLE_TESTS)
+		set(SINGLE_TEST_NAMES
+				test_01_simple_aes
+				test_02_rsa_local
+				test_03_builtin_rsa
+				test_04_async_queue
+				test_05_buffer_pool
+				test_06_simd
+				test_07_mmap
+				test_08_query
+				test_09_write_perf
+				test_10_query_perf
+				test_11_db_mgmt
+				test_12_param_binding
+				test_13_security
+				test_14_query_param
+				test_15_multithread
+				test_16_external_pem
+				test_17_version
+				test_18_async_drain
+		)
+		foreach(t ${SINGLE_TEST_NAMES})
+			set(src "test/${t}.cpp")
+			if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${src}")
+				add_executable(${t} test/test_single_main.cpp ${src})
+				target_link_libraries(${t} PRIVATE ${PROJECT_NAME})
+				target_compile_definitions(${t} PRIVATE
+						SYM_SINGLE_TEST_FUNC=run_${t}
+						SYM_SINGLE_TEST_NAME="${t}"
+				)
+				sym_configure_test_target(${t})
+				add_test(NAME ${t} COMMAND ${t})
+				# 每个独立测试进程使用专属输出目录，避免 ctest -jN 并行时文件冲突
+				set_tests_properties(${t} PROPERTIES
+						ENVIRONMENT "SYMPHONY_TEST_DIR=test_output_single/${t}"
+				)
+			endif()
+		endforeach()
 	endif()
 endif()
 

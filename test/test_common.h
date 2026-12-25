@@ -9,8 +9,11 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <string>
 #include <cerrno>
+
+#include "SymphonySQLite.h"
 
 #ifdef _WIN32
 #include <direct.h>
@@ -24,15 +27,20 @@
 // 测试目录常量
 // ============================================================
 
-static const char *TEST_DIR = "test_output";
-static const char *RSA_DIR = "test_output/rsa_keys";
+// 可通过 SYMPHONY_TEST_DIR 环境变量为并行 CTest 进程隔离输出目录
+inline std::string makeTestDir() {
+    const char *env = std::getenv("SYMPHONY_TEST_DIR");
+    return (env && *env) ? std::string(env) : std::string("test_output");
+}
+inline std::string TEST_DIR = makeTestDir();
+inline std::string RSA_DIR = TEST_DIR + "/rsa_keys";
 
 // 每个测试独立的 DB 文件名，前缀为 test_XX_xxx，避免冲突
 inline std::string dbPath(const char *name) {
-    return std::string(TEST_DIR) + "/" + name + ".db";
+    return TEST_DIR + "/" + name + ".db";
 }
 inline std::string keyPath(const char *name) {
-    return std::string(TEST_DIR) + "/" + name + ".key";
+    return TEST_DIR + "/" + name + ".key";
 }
 
 // ============================================================
@@ -54,11 +62,43 @@ static inline void test_fail(const char *msg) {
 // ============================================================
 
 static inline bool test_makeDir(const char *path) {
+    if (!path || !*path) return false;
+    // 逐级创建父目录，支持嵌套的并行测试输出目录
+    std::string full(path);
+    for (size_t i = 1; i < full.size(); ++i) {
+        if (full[i] == '/' || full[i] == '\\') {
+            std::string parent = full.substr(0, i);
+#ifdef _WIN32
+            _mkdir(parent.c_str());
+#else
+            ::mkdir(parent.c_str(), 0755);
+#endif
+        }
+    }
 #ifdef _WIN32
     return _mkdir(path) == 0 || errno == EEXIST;
 #else
     return ::mkdir(path, 0755) == 0 || errno == EEXIST;
 #endif
+}
+
+// ============================================================
+// 全局 Schema 与目录初始化（汇总入口与单测试可执行共用）
+// ============================================================
+
+static inline void test_setup_env() {
+    sym_db_set_schema(R"SQL(
+        CREATE TABLE IF NOT EXISTS test1 (id INTEGER PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS test2 (id INTEGER PRIMARY KEY, data TEXT);
+        CREATE TABLE IF NOT EXISTS test3 (id INTEGER PRIMARY KEY, info TEXT);
+        CREATE TABLE IF NOT EXISTS async_test (id INTEGER PRIMARY KEY, value INTEGER);
+        CREATE TABLE IF NOT EXISTS buf_test (id INTEGER PRIMARY KEY, data TEXT);
+        CREATE TABLE IF NOT EXISTS mmap_test (id INTEGER, data TEXT);
+        CREATE TABLE IF NOT EXISTS simd_test (id INTEGER, data TEXT);
+    )SQL");
+
+    test_makeDir(TEST_DIR.c_str());
+    test_makeDir(RSA_DIR.c_str());
 }
 
 // ============================================================

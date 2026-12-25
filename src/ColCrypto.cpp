@@ -53,6 +53,10 @@ static SymColCrypto* col_crypto_create_internal(
 ) {
     // 参数检查
     if (!table || !column) return NULL;
+    (void)publicKeyPEM;
+    (void)privateKeyPEM;
+    (void)storageDir;
+    (void)password;
     
     // 分配上下文
     SymColCrypto* ctx = (SymColCrypto*)calloc(1, sizeof(SymColCrypto));
@@ -62,7 +66,6 @@ static SymColCrypto* col_crypto_create_internal(
     ctx->column_name = strdup(column);
     
     // 创建适配器（自动查找 SymphonyCrypto.dll）
-    void* adapter = NULL;
     int rc = col_crypto_adapter_create(
         NULL,  // 自动查找 DLL
         table, column,

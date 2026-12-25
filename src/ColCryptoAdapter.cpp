@@ -51,16 +51,6 @@ static void adapter_free(ColCryptoAdapter* a) {
     free(a);
 }
 
-// 宏：加载单个符号并检查
-#define LOAD_SYM(a, handle, name, pname, ret_err) \
-    do { \
-        a->pname = (void*)load_sym(handle, "sym_crypto_" #name); \
-        if (!a->pname) { \
-            adapter_free(a); \
-            return ret_err; \
-        } \
-    } while(0)
-
 // 最低兼容版本
 #define MIN_SYMPHONY_CRYPTO_VERSION "2.0.0"
 
@@ -115,20 +105,6 @@ static const char* locate_symphony_crypto_dll(void) {
     #endif
 }
 
-// 版本满足检查
-static int check_version(void* adapter) {
-    const char* (*p_version)(void*) = (const char*(*)(void*))((ColCryptoAdapter*)adapter)->p_version;
-    if (!p_version) return COLCRYPTO_ERR_SYM_MISSING;
-    
-    const char* ver = p_version(((ColCryptoAdapter*)adapter)->crypto_ctx);
-    if (!ver) return COLCRYPTO_ERR_VERSION_MISMATCH;
-    
-    if (!version_satisfies(ver, MIN_SYMPHONY_CRYPTO_VERSION)) {
-        return COLCRYPTO_ERR_VERSION_MISMATCH;
-    }
-    return COLCRYPTO_OK;
-}
-
 // ============================================================
 // 公共 API 实现
 // ============================================================
@@ -140,6 +116,10 @@ int col_crypto_adapter_create(const char* dll_path,
                               void** out_adapter) {
     // 参数检查
     if (!table || !column || !out_adapter) return COLCRYPTO_ERR_INVALID_PARAM;
+    (void)pub_pem;
+    (void)priv_pem;
+    (void)storage_dir;
+    (void)password;
     
     // 1. 确定 DLL 路径
     const char* final_dll_path = dll_path ? dll_path : locate_symphony_crypto_dll();
