@@ -261,6 +261,21 @@ static bool readEncryptedKeyFromFile(const char* dbPath,
 }
 
 // ============================================================
+// 连接级 PRAGMA 统一初始化（主连接与 Reader 连接必须一致）
+// 依据 plans/12-SQLITE-RISK-MATRIX.md A-1/A-2/A-3：
+//   - busy_timeout=5000    写锁冲突时等待而非立刻 SQLITE_BUSY
+//   - trusted_schema=OFF   阻止恶意 VIEW/TRIGGER 在 schema 中调用函数/虚拟表
+//   - foreign_keys=ON      外键约束显式开启（SQLite 默认关闭）
+// ============================================================
+
+static void applyConnectionPragmas(sqlite3 *handle) {
+    if (!handle) return;
+    sqlite3_exec(handle, "PRAGMA foreign_keys = ON", nullptr, nullptr, nullptr);
+    sqlite3_exec(handle, "PRAGMA busy_timeout = 5000", nullptr, nullptr, nullptr);
+    sqlite3_exec(handle, "PRAGMA trusted_schema = OFF", nullptr, nullptr, nullptr);
+}
+
+// ============================================================
 // Schema 应用
 // ============================================================
 
@@ -284,8 +299,8 @@ static SymphonyError applySchema(SymphonyDB *db) {
         }
     }
 
-    // 3. 启用外键约束
-    sqlite3_exec(db->handle, "PRAGMA foreign_keys = ON", nullptr, nullptr, nullptr);
+    // 3. 统一连接级 PRAGMA（foreign_keys / busy_timeout / trusted_schema）
+    applyConnectionPragmas(db->handle);
 
     return SYM_OK;
 }
@@ -2281,6 +2296,9 @@ bool openReaderConnection(SymphonyDB *db) {
         db->reader->handle = nullptr;
         return false;
     }
+
+    // Reader 连接同样应用统一 PRAGMA（连接级 PRAGMA 不会跨连接继承）
+    applyConnectionPragmas(db->reader->handle);
 
     return true;
 }

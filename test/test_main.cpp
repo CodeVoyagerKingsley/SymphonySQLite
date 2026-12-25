@@ -35,6 +35,7 @@ int run_test_18_async_drain(int *passed, int *failed);
 int run_test_19_encrypt_mode(int *passed, int *failed);
 int run_test_20_sql_injection(int *passed, int *failed);
 int run_test_21_rekey_backup(int *passed, int *failed);
+int run_test_22_risk_hardening(int *passed, int *failed);
 
 // ============================================================
 // 测试注册表（名称 -> 入口函数）
@@ -67,6 +68,7 @@ static TestEntry g_tests[] = {
     {"test_19_encrypt_mode",      (TestEntryFunc)run_test_19_encrypt_mode},
     {"test_20_sql_injection",     (TestEntryFunc)run_test_20_sql_injection},
     {"test_21_rekey_backup",      (TestEntryFunc)run_test_21_rekey_backup},
+    {"test_22_risk_hardening",    (TestEntryFunc)run_test_22_risk_hardening},
 };
 
 static const int g_testCount = sizeof(g_tests) / sizeof(g_tests[0]);

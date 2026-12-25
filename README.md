@@ -26,7 +26,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - **mmap 内存映射 I/O** — 可配置
 - **数据库管理** — 在线备份、密钥更换
 - **纯 C ABI** — 64 个导出函数，任何语言可调用
-- **23 项 CTest 全绿** — 21 组独立测试可执行 + 汇总入口 + 9 项列加密测试
+- **24 项 CTest 全绿** — 22 组独立测试可执行 + 汇总入口 + 9 项列加密测试
 
 ### 性能
 
@@ -117,7 +117,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - CMake 3.20+
 - C++20 兼容编译器（MSVC 2022 / GCC 10+ / Clang 10+）
 - OpenSSL 3.x
-- sqlite3mc（已包含在 `3rdparty/` 中，无需额外下载）
+- sqlite3mc（SQLite 3.53.1 内核，已包含在 `3rdparty/` 中，无需额外下载）
 - SymphonyCrypto.dll（可选，仅列级加密需要，运行时动态加载）
 
 ### 方式一：使用 CMake 集成（推荐）
@@ -303,9 +303,36 @@ sym_db_create_builtin("mydata.db", &db);
 
 ---
 
+## 部署与运行约束
+
+依据 `plans/12-SQLITE-RISK-MATRIX.md` 的 SQLite 风险对照评估：
+
+### 连接级默认配置（主连接与 Reader 连接一致）
+
+| PRAGMA | 默认值 | 作用 |
+|--------|--------|------|
+| `busy_timeout` | `5000`（ms） | 写锁冲突时等待重试而非立即 `SQLITE_BUSY` |
+| `trusted_schema` | `OFF` | 阻止恶意 VIEW/TRIGGER 在 schema 中调用函数/虚拟表 |
+| `foreign_keys` | `ON` | 外键约束显式开启（SQLite 默认关闭） |
+
+### 文件与部署
+
+- **文件权限**：`.db`、`.key`、`.sym` 以及 keyMode 1 的 `storageDir/private.pem` 均属敏感文件，请限制为仅服务账号可读写（POSIX 建议 0600 / 目录 0700；Windows 收紧目录 ACL）。
+- **网络文件系统**：不支持 NFS/SMB 等多进程共享文件系统访问同一数据库（锁语义不可靠，可能损坏）。
+- **日志文件**：勿手动删除或替换 `-wal` / `-shm` / `-journal`；异常中断后由 SQLite 自动恢复。
+- **热备份**：始终使用 `sym_db_backup`（目标库加密 + Backup API 一致快照 + sidecar 拷贝），不要在事务活跃时直接拷贝数据库文件。
+- **同步设置**：保持默认 `synchronous=FULL`，不要改为 `OFF`。
+- **mmap**：默认不启用，仅调用 `sym_db_set_mmap_size` 后生效；使用 mmap 时须保证进程无野指针越界写入。
+- **危险 PRAGMA**：`sym_db_exec` 属 raw 信任边界，禁止经其执行用户输入；会话中不要执行 `PRAGMA writable_schema=ON`、`PRAGMA journal_mode=OFF/MEMORY` 或篡改 `PRAGMA schema_version`。
+- **长事务持锁**：AsyncWriteQueue 事务仅包裹单批回调，回调内不要执行网络等慢操作，避免拉长写锁持有时间。
+- **能力边界**：本库为嵌入式单机库（无主从复制/分片，不支持多机共享同一份数据）；适合几十 GB 以内、写并发不高的场景。
+- **引擎安全更新**：内置 sqlite3mc 内核当前为 SQLite 3.53.1，引擎级 CVE 需通过升级 `3rdparty/sqlite3mc` 修复（升级前运行全量 CTest）。
+
+---
+
 ## 测试与 CI
 
-- **测试**：21 个独立测试可执行（`test_01` ~ `test_21`）+ 汇总入口 `SymphonySQLiteTests` + 9 项列加密测试，`ctest -C Debug -j4` 共 23 项全部通过（55 断言）
+- **测试**：22 个独立测试可执行（`test_01` ~ `test_22`）+ 汇总入口 `SymphonySQLiteTests` + 9 项列加密测试，`ctest -C Debug -j4` 共 24 项全部通过（60 断言）
 - **并行隔离**：每个独立测试通过 `SYMPHONY_TEST_DIR` 使用专属输出目录，支持 `ctest -j4` 无冲突并行
 - **CI**（`.github/workflows/ci.yml`）：
   - Linux / GCC、Windows / MinGW64 与 Windows / MSVC 2022 构建并行测试（`ctest -j4`）

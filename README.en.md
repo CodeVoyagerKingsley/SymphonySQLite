@@ -26,7 +26,7 @@ A high-performance SQLite wrapper library — built-in AES-256 whole-database en
 - **mmap I/O** — configurable memory-mapped I/O
 - **Database management** — online backup, key rekeying
 - **Pure C ABI** — 64 exported functions, callable from any language
-- **23 CTest entries all passing** — 21 standalone test executables + aggregate runner + 9 column-crypto tests
+- **24 CTest entries all passing** — 22 standalone test executables + aggregate runner + 9 column-crypto tests
 
 ### Performance
 
@@ -117,7 +117,7 @@ Core module description:
 - CMake 3.20+
 - C++20 compatible compiler (MSVC 2022 / GCC 10+ / Clang 10+)
 - OpenSSL 3.x
-- sqlite3mc (included in `3rdparty/`, no additional download required)
+- sqlite3mc (SQLite 3.53.1 core, included in `3rdparty/`, no additional download required)
 - SymphonyCrypto.dll (optional, only for column-level encryption, loaded at runtime)
 
 ### Method 1: CMake Integration (Recommended)
@@ -303,9 +303,36 @@ Aligned with the SQLite-applicable findings from `SymphonySpec/Audit/SQL 注入�
 
 ---
 
+## Deployment & Operational Constraints
+
+Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
+
+### Connection-level defaults (identical on main and Reader connections)
+
+| PRAGMA | Default | Purpose |
+|--------|---------|---------|
+| `busy_timeout` | `5000` (ms) | Wait on write-lock contention instead of failing immediately with `SQLITE_BUSY` |
+| `trusted_schema` | `OFF` | Prevent malicious VIEW/TRIGGERs from invoking functions/virtual tables in schema |
+| `foreign_keys` | `ON` | Explicitly enable foreign-key enforcement (off by default in SQLite) |
+
+### Files & deployment
+
+- **File permissions**: `.db`, `.key`, `.sym` and `storageDir/private.pem` (keyMode 1) are sensitive files; restrict to the service account only (POSIX 0600 / dir 0700; tighten Windows directory ACLs).
+- **Network filesystems**: NFS/SMB shared multi-process access to the same database is not supported (unreliable locking may corrupt data).
+- **Journal files**: never manually delete or replace `-wal` / `-shm` / `-journal`; SQLite recovers automatically after interruptions.
+- **Hot backup**: always use `sym_db_backup` (keyed destination + Backup API consistent snapshot + sidecar copy); never copy the database file directly while transactions are active.
+- **Synchronous mode**: keep the default `synchronous=FULL`; do not switch it to `OFF`.
+- **mmap**: disabled by default, only enabled after calling `sym_db_set_mmap_size`; ensure the process never writes past mapped memory bounds.
+- **Dangerous PRAGMAs**: `sym_db_exec` is a raw trust boundary; never feed user input to it, and never run `PRAGMA writable_schema=ON`, `PRAGMA journal_mode=OFF/MEMORY`, or tamper with `PRAGMA schema_version`.
+- **Long transactions**: AsyncWriteQueue transactions only wrap one batch callback; avoid slow operations (e.g. network calls) inside callbacks to keep write-lock hold times short.
+- **Capability boundaries**: embedded single-node library (no replication/sharding, no multi-host shared database); suitable for up to tens of GB with low write concurrency.
+- **Engine security updates**: bundled sqlite3mc core is currently SQLite 3.53.1; engine-level CVEs are fixed by upgrading `3rdparty/sqlite3mc` (run full CTest before upgrading).
+
+---
+
 ## Testing & CI
 
-- **Tests**: 21 standalone test executables (`test_01` ~ `test_21`) + aggregate runner `SymphonySQLiteTests` + 9 column-crypto tests; `ctest -C Debug -j4` runs 23 entries, all passing (55 assertions)
+- **Tests**: 22 standalone test executables (`test_01` ~ `test_22`) + aggregate runner `SymphonySQLiteTests` + 9 column-crypto tests; `ctest -C Debug -j4` runs 24 entries, all passing (60 assertions)
 - **Parallel isolation**: each standalone test uses its own output directory via `SYMPHONY_TEST_DIR`, enabling conflict-free `ctest -j4` parallel runs
 - **CI** (`.github/workflows/ci.yml`):
   - Linux / GCC, Windows / MinGW64 and Windows / MSVC 2022 builds with parallel tests (`ctest -j4`)

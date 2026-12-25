@@ -31,10 +31,13 @@ All notable changes to SymphonySQLite are documented here.
 - `SQLITE_THREADSAFE=1` (serialized) for safe concurrent use of a connection by writer thread and caller | `SQLITE_THREADSAFE=1`（串行化），保障 Writer 线程与调用方并发使用同一连接
 - CI adds Windows / MSVC 2022 job; `OPENSSL_USE_STATIC_LIBS` and `CMAKE_MSVC_RUNTIME_LIBRARY` are overridable cache options | CI 新增 Windows / MSVC 2022 job；OpenSSL 静态链接与 MSVC CRT 运行库改为可覆盖缓存选项
 - New test `test_21_rekey_backup` (7 assertions) covering rekey/backup sidecar consistency and hidden `.key` overwrite | 新增 `test_21_rekey_backup`（7 断言）覆盖 rekey/backup sidecar 一致性与隐藏 `.key` 覆盖写
+- Risk-matrix hardening (plans/12): unified connection PRAGMAs on main and Reader connections — `busy_timeout=5000`, `trusted_schema=OFF`, `foreign_keys=ON` | 风险矩阵加固（plans/12）：主连接与 Reader 连接统一 PRAGMA —— busy_timeout=5000、trusted_schema=OFF、foreign_keys=ON
+- New test `test_22_risk_hardening` (5 assertions): PRAGMA parity (main + Reader), busy_timeout lock-wait behavior, foreign-key enforcement, WAL/main-DB plaintext absence | 新增 `test_22_risk_hardening`（5 断言）：主/Reader PRAGMA 一致、busy_timeout 锁等待、外键强制、WAL/主库无明文
+- README/README.en add "Deployment & Operational Constraints" section (file permissions, NFS, journal files, hot backup, synchronous, mmap, dangerous PRAGMAs, capability boundaries, sqlite3mc 3.53.1 upgrade tracking) | README 增加「部署与运行约束」章节（文件权限、NFS、日志文件、热备份、synchronous、mmap、危险 PRAGMA、能力边界、sqlite3mc 3.53.1 升级跟踪）
 
 ### Verification
-- `ctest -C Debug -j4`: 23/23 passing (21 standalone + aggregate + column crypto; 46 + 9 = 55 assertions) | 23/23 全通过（46 + 9 = 55 断言）
-- 21 independent tests parallel under 12s vs ~35s serial | 21 项独立测试并行 12 秒内（串行约 35 秒）
+- `ctest -C Debug -j4`: 24/24 passing (22 standalone + aggregate + column crypto; 51 + 9 = 60 assertions) | 24/24 全通过（51 + 9 = 60 断言）
+- 22 independent tests parallel under 12s vs ~36s serial | 22 项独立测试并行 12 秒内（串行约 36 秒）
 - Project sources compile with zero warnings | 自研源码零编译警告
 
 ## [2.5.0] - 2026-12-22

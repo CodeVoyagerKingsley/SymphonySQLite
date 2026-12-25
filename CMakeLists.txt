@@ -355,6 +355,7 @@ if(BUILD_TESTS)
 				test_19_encrypt_mode
 				test_20_sql_injection
 				test_21_rekey_backup
+				test_22_risk_hardening
 		)
 		foreach(t ${SINGLE_TEST_NAMES})
 			set(src "test/${t}.cpp")
