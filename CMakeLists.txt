@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(SymphonySQLite VERSION 2.5.0 LANGUAGES C CXX)
+project(SymphonySQLite VERSION 2.6.0 LANGUAGES C CXX)
+
+# NEVER-018: 禁止内置密钥仍为 PLACEHOLDER 时构建
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/builtin_keys.h" _SYM_BUILTIN_KEYS_CONTENT)
+if(_SYM_BUILTIN_KEYS_CONTENT MATCHES "PLACEHOLDER")
+	message(FATAL_ERROR "builtin_keys.h still contains PLACEHOLDER; run SymphonyKeygen before building")
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

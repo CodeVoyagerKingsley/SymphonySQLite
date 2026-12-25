@@ -44,3 +44,69 @@ jobs:
         run: cmake --build build -j4
       - name: Parallel tests (ctest -j4)
         run: ctest --test-dir build -C Release -j4 --output-on-failure
+
+  sanitizer:
+    name: Linux / ASan + UBSan
+    runs-on: ubuntu-latest
+    env:
+      ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+      - name: Configure (ASan + UBSan)
+        run: >-
+          cmake -S . -B build-san -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
+      - name: Build
+        run: cmake --build build-san -j4
+      - name: Parallel tests under sanitizers
+        run: ctest --test-dir build-san -C Debug -j4 --output-on-failure
+
+  coverage:
+    name: Linux / Coverage (gcovr)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev python3-pip && pip install gcovr
+      - name: Configure (--coverage)
+        run: >-
+          cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_C_FLAGS="--coverage -g -O0"
+          -DCMAKE_CXX_FLAGS="--coverage -g -O0"
+      - name: Build
+        run: cmake --build build-cov -j4
+      - name: Tests
+        run: ctest --test-dir build-cov -C Debug -j4 --output-on-failure
+      - name: Generate coverage.json
+        run: gcovr --root . --exclude '3rdparty/' --exclude 'build.*/' --json coverage.json --print-summary
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.json
+
+  docs:
+    name: Doxygen HTML / GitHub Pages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Doxygen
+        run: sudo apt-get update && sudo apt-get install -y doxygen graphviz
+      - name: Generate API index and HTML
+        run: python3 scripts/gen_api_docs.py && doxygen Doxyfile
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/html
+      - id: deployment
+        uses: actions/deploy-pages@v4

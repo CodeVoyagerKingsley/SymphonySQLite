@@ -14,7 +14,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
 BUILD_DIR = ROOT / "build"
-SRC_FILE = ROOT / "src" / "SymphonySQLite.cpp"
+SRC_FILES = [
+    ROOT / "src" / "SymphonySQLite.cpp",
+    ROOT / "src" / "ColCrypto.cpp",
+]
 OUT_JSON = ROOT / "docs" / "api_index.json"
 
 # clang-extdef-mapping 输出行格式正则：
@@ -41,41 +44,43 @@ def main() -> int:
         print("   Run first: cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
         return 1
 
-    if not (ROOT / "src" / "SymphonySQLite.cpp").exists():
-        print(f"[ERROR] Source file not found")
+    missing = [p for p in SRC_FILES if not p.exists()]
+    if missing:
+        print(f"[ERROR] Source file(s) not found: {missing}")
         return 1
 
-    cmd = [
-        "clang-extdef-mapping",
-        "-p", str(ROOT / "build"),
-        "--extra-arg=-I" + str(ROOT / "include"),
-        str(ROOT / "src" / "SymphonySQLite.cpp")
-    ]
-
-    print(f"[INFO] Running clang-extdef-mapping...")
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        print(f"[ERROR] clang-extdef-mapping failed:")
-        print(result.stderr)
-        return 1
-
-    # 解析文本输出
+    # 解析文本输出（合并多个源文件）
     functions = []
     structs = []
-    for line in result.stdout.strip().split('\n'):
-        line = line.strip()
-        if not line:
-            continue
-        m = LINE_RE.match(line)
-        if not m:
-            continue
-        kind, name, filepath = m.groups()
-        if is_internal(name):
-            continue
-        if kind == 'F':
-            functions.append({"name": name, "file": filepath})
-        elif kind == 'S':
-            structs.append({"name": name, "file": filepath})
+    seen = set()
+    for src in SRC_FILES:
+        cmd = [
+            "clang-extdef-mapping",
+            "-p", str(ROOT / "build"),
+            "--extra-arg=-I" + str(ROOT / "include"),
+            str(src)
+        ]
+        print(f"[INFO] Running clang-extdef-mapping on {src.name}...")
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            print(f"[ERROR] clang-extdef-mapping failed:")
+            print(result.stderr)
+            return 1
+        for line in result.stdout.strip().split('\n'):
+            line = line.strip()
+            if not line:
+                continue
+            m = LINE_RE.match(line)
+            if not m:
+                continue
+            kind, name, filepath = m.groups()
+            if is_internal(name) or (kind, name) in seen:
+                continue
+            seen.add((kind, name))
+            if kind == 'F':
+                functions.append({"name": name, "file": filepath})
+            elif kind == 'S':
+                structs.append({"name": name, "file": filepath})
 
     OUT_JSON = ROOT / "docs" / "api_index.json"
     OUT_JSON.parent.mkdir(parents=True, exist_ok=True)

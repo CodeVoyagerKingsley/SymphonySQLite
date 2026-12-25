@@ -8,6 +8,10 @@
 #include <string>
 #include "builtin_keys.h"
 
+// NEVER-018: 编译期拦截占位密钥（RSA-4096 PEM 长度下限）
+static_assert(KEY_BLOB_PRIVATE_LEN >= 3000 && KEY_BLOB_PUBLIC_LEN >= 700,
+              "Built-in RSA-4096 keys appear to be PLACEHOLDER; run SymphonyKeygen");
+
 inline std::string loadBuiltinPrivateKey() {
     std::string pem;
     pem.reserve(KEY_BLOB_PRIVATE_LEN);
