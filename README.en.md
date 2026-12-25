@@ -1,27 +1,34 @@
- # SymphonySQLite
+# SymphonySQLite
 
- **SymphonySQLite** — A C/C++ library that brings enterprise-grade encryption and blazing-fast write performance to SQLite. Features RSA-4096 key management, asynchronous non-blocking writes, SIMD acceleration, and a zero-config built-in key mode that lets you integrate an encrypted database in minutes. Built for high-performance local storage scenarios.
+A high-performance SQLite wrapper library — built-in AES-256 whole-database encryption, RSA-4096 key protection, AES-256-GCM column-level encryption, asynchronous lock-free writes, and SIMD acceleration.
+
+> Current version v2.6.0. See [CHANGELOG.md](CHANGELOG.md) for the full change history.
 
 ---
 
-## Key Features
+## Introduction
 
-- 🔐 **AES-256-CBC Transparent Encryption** + **RSA-4096 Key Protection**
-  - Three key modes: Plaintext / Local PEM / Built-in Key Pair
-  - External RSA private key support
-- 🛡️ **Security Hardening** — Key zeroing, XOR obfuscation at compile time, XOR obfuscation at runtime (.key file), .key file hiding, path traversal blocking, error message sanitization
-- 🔒 **Parameter Binding** — `sym_db_exec_params` for SQL injection prevention
-- ⚡ **Asynchronous Lock-Free Write Queue** — Non-blocking, 28x faster
-- 📦 **Batch Buffer Pool** — Automatic small-write merging, 150x faster
-- 📖 **Full CRUD** — Insert/Update/Delete + 3 query modes (Sync / Async Row-by-Row / Async Batch)
-- 📊 **Query Progress** — Pollable progress struct, QML/UI friendly
-- 🚀 **SIMD Acceleration** — SSE4.2 / AVX2
-- 🗺️ **mmap I/O** — Configurable memory-mapped I/O
-- 🔄 **Database Management** — Online backup, key rekeying
-- 🧵 **Pure C ABI** — 40+ exported functions, callable from any language
-- ✅ **71 Tests** — All passing
+**SymphonySQLite** is a C/C++ library that brings enterprise-grade encryption and blazing-fast write performance to SQLite. It features RSA-4096 key management, column-level encryption, asynchronous non-blocking writes, SIMD acceleration, and a zero-config built-in key mode that lets you integrate an encrypted database in minutes. Built for high-performance local storage scenarios.
 
-## Performance
+### Key Features
+
+- **Dual-layer encryption**
+  - Whole-database: AES-256-CBC page-level transparent encryption (sqlite3mc engine), AES data keys wrapped by RSA-4096 (OAEP-SHA256)
+  - Column-level: AES-256-GCM + HMAC-SHA256, dynamically loading SymphonyCrypto.dll at runtime (requires >= 2.0.0), zero static dependency at compile time
+- **Four key modes (keyMode 0-3)**: Plaintext key / Local PEM / Built-in key pair / External PEM
+- **Self-describing encryption mode (ADR-013)**: `.sym` sidecar + `_sym_enc_meta` system table; four encryption modes (whole-db / column / table / hybrid) auto-detected on open, zero migration for legacy databases
+- **Security hardening** — key zeroing, XOR obfuscation (symmetric operation, not encryption), path traversal blocking, error message sanitization
+- **SQL injection prevention** — typed parameter binding (TEXT/INT64/DOUBLE/BLOB/NULL), single-statement gate (stacked queries blocked), LIKE wildcard escaping
+- **Asynchronous lock-free write queue** — non-blocking, 28x faster
+- **Batch buffer pool** — automatic small-write merging, 150x faster
+- **Full CRUD** — Insert/Update/Delete + 3 query modes (Sync / Async Row-by-Row / Async Batch) + progress polling
+- **SIMD acceleration** — SSE4.2 / AVX2 (aligned with the CMake switch)
+- **mmap I/O** — configurable memory-mapped I/O
+- **Database management** — online backup, key rekeying
+- **Pure C ABI** — 64 exported functions, callable from any language
+- **22 CTest entries all passing** — 20 standalone test executables + aggregate runner + 9 column-crypto tests
+
+### Performance
 
 10,000 rows write/query benchmark (Windows 10, MSVC 2022, Release /MT):
 
@@ -36,257 +43,321 @@
 
 ---
 
- ## Software Architecture
+## Software Architecture
 
- Layered modular design with clear separation of concerns:
+Layered modular design with clear separation of concerns:
 
- 
+```text
+┌─────────────────────────────────────────────────────────────┐
+│                     Public API Layer                        │
+│                   (SymphonySQLite.h)                        │
+├─────────────────────────────────────────────────────────────┤
+│                 Asynchronous Write Layer                    │
+│    ┌─────────────────┐      ┌─────────────────────────┐     │
+│    │ AsyncWriteQueue │      │       BufferPool       │     │
+│    │  (Non-blocking) │      │  (Batch Merge Write)  │     │
+│    └─────────────────┘      └─────────────────────────┘     │
+├─────────────────────────────────────────────────────────────┤
+│                  Encryption Engine Layer                    │
+│    ┌─────────────────┐      ┌─────────────────────────┐     │
+│    │  RSA-4096 Key    │      │  AES-256 Transparent   │     │
+│    │  (Local/Built-in)│      │   (sqlite3mc Engine)   │     │
+│    └─────────────────┘      └─────────────────────────┘     │
+│    ┌─────────────────┐      ┌─────────────────────────┐     │
+│    │  .sym sidecar   │      │  Column Crypto (AES-256- │     │
+│    │  + _sym_enc_meta│      │  GCM + HMAC, dynamic)   │     │
+│    └─────────────────┘      └─────────────────────────┘     │
+├─────────────────────────────────────────────────────────────┤
+│                   Infrastructure Layer                      │
+│    ┌─────────────────┐      ┌─────────────────────────┐     │
+│    │   SIMD Accel.   │      │   Schema Management     │     │
+│    │  (SSE4.2/AVX2) │      │  (Built-in / Custom)   │     │
+│    └─────────────────┘      └─────────────────────────┘     │
+├─────────────────────────────────────────────────────────────┤
+│                      Storage Layer                           │
+│              (sqlite3mc Encrypted Database)                 │
+└─────────────────────────────────────────────────────────────┘
+```
 
- ┌─────────────────────────────────────────────────────────────┐
- │                      Public API Layer                       │
- │                   (SymphonySQLite.h)                        │
- ├─────────────────────────────────────────────────────────────┤
- │                  Asynchronous Write Layer                   │
- │    ┌─────────────────┐      ┌─────────────────────────┐    │
- │    │  AsyncWriteQueue │      │      BufferPool         │    │
- │    │ (Non-blocking)   │      │  (Batch Merge Write)    │    │
- │    └─────────────────┘      └─────────────────────────┘    │
- ├─────────────────────────────────────────────────────────────┤
- │                    Encryption Engine Layer                  │
- │    ┌─────────────────┐      ┌─────────────────────────┐    │
- │    │  RSA-4096 Key    │      │   AES-256 Transparent   │    │
- │    │  (Local/Built-in)│      │   (sqlite3mc Engine)    │    │
- │    └─────────────────┘      └─────────────────────────┘    │
- ├─────────────────────────────────────────────────────────────┤
- │                    Infrastructure Layer                     │
- │    ┌─────────────────┐      ┌─────────────────────────┐    │
- │    │   SIMD Accel.    │      │    Schema Management    │    │
- │    │ (SSE4.2/AVX2)   │      │  (Built-in / Custom)    │    │
- │    └─────────────────┘      └─────────────────────────┘    │
- ├─────────────────────────────────────────────────────────────┤
- │                       Storage Layer                         │
- │              (sqlite3mc Encrypted Database)                 │
- └─────────────────────────────────────────────────────────────┘
+Core module description:
 
- **Core Module Description:**
+| Module                | Description                                                                                       |
+| --------------------- | -------------------------------------------------------------------------------------------------- |
+| **AsyncWriteQueue**   | Non-blocking write queue; background Writer thread executes tasks in batches                        |
+| **BufferPool**        | Batches SQL statements, commits when threshold reached, reducing transaction overhead              |
+| **Encryption Engine** | AES-256 transparent encryption + RSA-4096 asymmetric key management                                |
+| **Column Crypto**     | ColCryptoAdapter dynamically loads SymphonyCrypto.dll; AES-256-GCM + HMAC-SHA256                    |
+| **SIMD Acceleration** | SSE4.2 / AVX2 for fast memory copy and Hex encoding                                                |
+| **Schema Management** | Built-in `_sym_schema_version` version tracking with custom extension support                      |
 
- | Module                | Description                                                  |
- | --------------------- | ------------------------------------------------------------ |
- | **AsyncWriteQueue**   | Non-blocking write queue; background Writer thread executes tasks in batches |
- | **BufferPool**        | Batches SQL statements, commits when threshold reached, reducing transaction overhead |
- | **Encryption Engine** | AES-256 transparent encryption + RSA-4096 asymmetric key management |
- | **SIMD Acceleration** | SSE4.2 / AVX2 for fast memory copy and Hex encoding          |
- | **Schema Management** | Built-in `_sym_schema_version` version tracking with custom extension support |
+### Key Modes (keyMode 0-3)
+
+| keyMode | API                                 | AES-256 Data Key Source                                  | Private Key Storage                                   |
+| ------- | ----------------------------------- | -------------------------------------------------------- | ----------------------------------------------------- |
+| 0       | `sym_db_open`                       | Provided directly by the user                             | Managed by the user                                   |
+| 1       | `sym_db_create/open_encrypted`      | Randomly generated, RSA-wrapped into `<db>.key` file      | `storageDir/private.pem`                              |
+| 2       | `sym_db_create/open_builtin`         | Same as above                                             | Compiled into the library (XOR-obfuscated blob) or external PEM |
+| 3       | `sym_db_create/open_with_pem`        | Same as above                                             | External PEM provided by the caller                   |
+
+### Encryption Modes (ADR-013, `SymEncryptMode`)
+
+| Value | Macro                 | Meaning                                                            |
+| ----- | --------------------- | ------------------------------------------------------------------- |
+| 0     | `SYM_MODE_WHOLE_DB`   | Whole-database encryption (legacy DBs without `.sym` fall back here) |
+| 1     | `SYM_MODE_COLUMN`     | Selected-column encryption                                         |
+| 2     | `SYM_MODE_TABLE`      | Whole-table encryption                                            |
+| 3     | `SYM_MODE_HYBRID`     | Hybrid mode (whole-db + sensitive columns)                         |
 
 ---
 
- ## Installation
+## Installation
 
- ### Dependencies
+### Dependencies
 
- - CMake 3.20+
- - C++20 compatible compiler (MSVC 2022 / GCC 10+ / Clang 10+)
- - OpenSSL 3.1.3+ (MSVC static library)
- - sqlite3mc (included in `3rdparty/`, no additional download required)
+- CMake 3.20+
+- C++20 compatible compiler (MSVC 2022 / GCC 10+ / Clang 10+)
+- OpenSSL 3.x
+- sqlite3mc (included in `3rdparty/`, no additional download required)
+- SymphonyCrypto.dll (optional, only for column-level encryption, loaded at runtime)
 
- ### Method 1: CMake Integration (Recommended)
+### Method 1: CMake Integration (Recommended)
 
- ```cmake
- add_subdirectory(path/to/SymphonySQLite)
- target_link_libraries(your_target PRIVATE SymphonySQLite)
- ```
+```cmake
+add_subdirectory(path/to/SymphonySQLite)
+target_link_libraries(your_target PRIVATE SymphonySQLite)
+```
 
- 
+### Method 2: Direct Build
 
- ### Method 2: Direct Build
+```bash
+git clone https://gitee.com/KingsleyQi/SymphonySQLite.git
+cd SymphonySQLite
+cmake -B build -G "Visual Studio 17 2022"  # Windows
+cmake -B build                              # Linux/macOS
+cmake --build build --config Release
+ctest --test-dir build -C Release -j4       # Run all tests in parallel
+```
 
- bash
+### Method 3: Package Manager (Coming Soon)
 
- ```
- git clone https://github.com/Kingsley/SymphonySQLite.git
- cd SymphonySQLite
- cmake -B build -G "Visual Studio 17 2022"  # Windows
- cmake -B build                              # Linux/macOS
- cmake --build build --config Release
- ```
+vcpkg / Conan support is planned.
 
- 
+---
 
- ### Method 3: Package Manager (Coming Soon)
+## Usage
 
- vcpkg / Conan support is planned.
+### Quick Start — Built-in Key Mode (Zero Config)
 
-------
+```c
+#include "SymphonySQLite.h"
 
- ## Usage
+SymphonyDB* db = NULL;
+sym_db_create_builtin("mydata.db", &db);
+sym_db_exec(db, "CREATE TABLE IF NOT EXISTS t (id INTEGER, data TEXT)");
+sym_db_exec(db, "INSERT INTO t VALUES (1, 'hello')");
+sym_db_close(db);
+```
 
- ### Quick Start — Built-in Key Mode (Zero Config)
+### Self-Describing Encryption Mode (new in v2.6.0, ADR-013)
 
- c
+```c
+SymEncryptConfig cfg = {0};
+cfg.mode = SYM_MODE_HYBRID;
+cfg.master_key = "0123456789abcdef0123456789abcdef";
+cfg.master_key_len = 32;
 
- ```
- #include "SymphonySQLite.h"
- 
- SymphonyDB* db = NULL;
- sym_db_create_builtin("mydata.db", &db);
- sym_db_exec(db, "CREATE TABLE IF NOT EXISTS t (id INTEGER, data TEXT)");
- sym_db_exec(db, "INSERT INTO t VALUES (1, 'hello')");
- sym_db_close(db);
- ```
+sym_db_create_ex("mydata.db", &cfg, 0, &db);  // key_mode=0: master key is the AES key
+sym_db_exec(db, "INSERT INTO t VALUES (1, 'hello')");
 
- 
+// Register column-level encryption metadata into _sym_enc_meta (used with sym_col_*)
+sym_db_set_encrypted_column(db, "users", "password", 1, 2, NULL);
+sym_db_close(db);
 
- ### Asynchronous Write (High Throughput)
+// Reopen: the .sym sidecar identifies the mode and verifies the master key automatically
+sym_db_open_ex("mydata.db", &cfg, &db);
+SymEncryptMode m = sym_db_get_encrypt_mode(db);  // SYM_MODE_HYBRID
 
- c
+// Enumerate encrypted columns/tables
+SymEncryptedColumnInfo* cols = NULL;
+size_t count = 0;
+sym_db_list_encrypted_columns(db, &cols, &count);
+sym_free_encrypted_columns(cols, count);
+```
 
- ```
- sym_async_start(db);
- 
- sym_async_submit(db, [](SymphonyDB* d, void* sql) - int {
-     return sym_db_exec(d, (const char*)sql) == SYM_OK ? 0 : -1;
- }, "INSERT INTO t VALUES (1, 'async')");
- 
- sym_async_stop(db);
- ```
+### Asynchronous Write (High Throughput)
 
- 
+```c
+sym_async_start(db);
 
- ### Buffer Pool (Batch Merge)
+sym_async_submit(db, [](SymphonyDB* d, void* sql) -> int {
+    return sym_db_exec(d, (const char*)sql) == SYM_OK ? 0 : -1;
+}, (void*)"INSERT INTO t VALUES (1, 'async')");
 
- c
+sym_async_stop(db);
+```
 
- ```
- sym_async_start(db);
- sym_buffer_start(db, 64);  // Auto-flush at 64 entries
- 
- for (int i = 0; i < 100; i++) {
-     char sql[256];
-     snprintf(sql, sizeof(sql), "INSERT INTO t VALUES (%d, 'buffer')", i);
-     sym_buffer_write(db, sql);
- }
- 
- sym_buffer_flush(db);
- sym_buffer_stop(db);
- sym_async_stop(db);
- ```
+### Buffer Pool (Batch Merge)
 
- 
+```c
+sym_async_start(db);
+sym_buffer_start(db, 64);  // Auto-flush at 64 entries
 
- ### Query (Three Modes)
+for (int i = 0; i < 100; i++) {
+    char sql[256];
+    snprintf(sql, sizeof(sql), "INSERT INTO t VALUES (%d, 'buffer')", i);
+    sym_buffer_write(db, sql);
+}
 
- c
+sym_buffer_flush(db);
+sym_buffer_stop(db);
+sym_async_stop(db);
+```
 
- ```
- // A. Sync query
- int count = 0;
- sym_db_query(db, "SELECT * FROM t", myCallback, &count, NULL, NULL, 0);
- 
- // B. Async row-by-row (background thread callback)
- sym_async_start(db);
- sym_async_query(db, "SELECT * FROM t", myCallback, &data, NULL, NULL, 100);
- 
- // C. Async batch (returns handle)
- SymQueryHandle h;
- sym_async_query_batch(db, "SELECT * FROM t", &h, NULL);
- int rows = sym_query_row_count(h);
- const char* val = sym_query_get(h, 0, 0);
- sym_query_free(h);
- ```
+### Query (Three Modes)
 
- 
+```c
+// A. Sync query
+int count = 0;
+sym_db_query(db, "SELECT * FROM t", myCallback, &count, NULL, NULL, 0);
 
- ### RSA Key Pair Management
+// B. Async row-by-row (background thread callback)
+sym_async_start(db);
+sym_async_query(db, "SELECT * FROM t", myCallback, &data, NULL, NULL, 100);
 
- c
+// C. Async batch (returns handle)
+SymQueryHandle h;
+sym_async_query_batch(db, "SELECT * FROM t", &h, NULL);
+int rows = sym_query_row_count(h);
+const char* val = sym_query_get(h, 0, 0);
+sym_query_free(h);
+```
 
- ```
- // Generate local key pair
- sym_rsa_generate_keypair("./keys", "password");
- 
- // Use local key
- sym_db_create_encrypted("data.db", "./keys", "password", &db);
- sym_db_open_encrypted("data.db", "./keys", "password", &db);
- 
- // Export public key
- char* pub = sym_rsa_export_public_key("./keys");
- sym_free_string(pub);
- ```
+### RSA Key Pair Management
 
- 
+```c
+// Generate local key pair
+sym_rsa_generate_keypair("./keys", "password");
 
- ### Custom Schema
+// Use local key
+sym_db_create_encrypted("data.db", "./keys", "password", &db);
+sym_db_open_encrypted("data.db", "./keys", "password", &db);
 
- c
+// Export public key
+char* pub = sym_rsa_export_public_key("./keys");
+sym_free_string(pub);
+```
 
- ```
- sym_db_set_schema(
-     "CREATE TABLE IF NOT EXISTS my_table (id INTEGER PRIMARY KEY, name TEXT);"
- );
- sym_db_create_builtin("mydata.db", &db);
- ```
+### Custom Schema
 
- 
+```c
+sym_db_set_schema(
+    "CREATE TABLE IF NOT EXISTS my_table (id INTEGER PRIMARY KEY, name TEXT);"
+);
+sym_db_create_builtin("mydata.db", &db);
+```
 
-------
+---
 
- ## Exported Functions
+## Exported Functions
 
- | Category      | Functions                                                    |
- | ------------- | ------------------------------------------------------------ |
- | Lifecycle     | `sym_db_open` `sym_db_close` `sym_db_create_encrypted` `sym_db_open_encrypted` `sym_db_create_builtin` `sym_db_open_builtin` `sym_db_open_builtin_with_key` |
- | SQL Execution | `sym_db_exec`                                                |
- | Query         | `sym_db_query` `sym_async_query` `sym_async_query_batch` `sym_query_progress` `sym_query_row_count` `sym_query_col_count` `sym_query_get` `sym_query_col_name` `sym_query_free` |
- | Async Write   | `sym_async_start` `sym_async_submit` `sym_async_stop` `sym_async_pending` |
- | Buffer Pool   | `sym_buffer_start` `sym_buffer_write` `sym_buffer_flush` `sym_buffer_stop` `sym_buffer_pending` |
- | RSA Key       | `sym_rsa_generate_keypair` `sym_rsa_has_keypair` `sym_rsa_export_public_key` `sym_free_string` |
- | Schema        | `sym_db_set_schema` `sym_db_get_schema_version`              |
- | mmap          | `sym_db_set_mmap_size` `sym_db_get_mmap_size`                |
- | SIMD          | `sym_has_simd`                                               |
- | Error         | `sym_db_last_error`                                          |
- | Column Crypto | `sym_col_crypto_create/destroy/encrypt/decrypt/hmac/free_string`, `sym_col_key_generate/rotate/free`, `sym_col_error_string` |
- | Typed Params  | `sym_db_bind_params`                                         |
+64 exported C ABI functions in total (index generated by `scripts/gen_api_docs.py`, queryable via `scripts/query_docs.py`):
 
-------
+| Category                  | Functions                                                                                                                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Lifecycle                 | `sym_db_open` `sym_db_close` `sym_db_create_encrypted` `sym_db_open_encrypted` `sym_db_create_builtin` `sym_db_open_builtin` `sym_db_open_builtin_with_key` `sym_db_create_with_pem` `sym_db_open_with_pem` |
+| Self-Describing Crypto    | `sym_db_create_ex` `sym_db_open_ex` `sym_db_get_encrypt_mode` `sym_db_set_encrypted_column` `sym_db_list_encrypted_columns` `sym_free_encrypted_columns` |
+| SQL Execution             | `sym_db_exec` `sym_db_exec_params` `sym_db_bind_params`                                                                                          |
+| Injection & Error Control | `sym_sql_escape_like` `sym_db_set_error_detail` `sym_db_last_error_code` `sym_db_last_error`                                                     |
+| Query                     | `sym_db_query` `sym_db_query_params` `sym_async_query` `sym_async_query_batch` `sym_query_progress` `sym_query_row_count` `sym_query_col_count` `sym_query_get` `sym_query_col_name` `sym_query_free` |
+| Async Write               | `sym_async_start` `sym_async_submit` `sym_async_stop` `sym_async_pending`                                                                         |
+| Buffer Pool               | `sym_buffer_start` `sym_buffer_write` `sym_buffer_flush` `sym_buffer_stop` `sym_buffer_pending`                                                   |
+| RSA Key                   | `sym_rsa_generate_keypair` `sym_rsa_has_keypair` `sym_rsa_export_public_key` `sym_free_string`                                                   |
+| Schema                    | `sym_db_set_schema` `sym_db_get_schema_version`                                                                                                   |
+| Database Management       | `sym_db_rekey` `sym_db_backup`                                                                                                                    |
+| mmap / SIMD / Version     | `sym_db_set_mmap_size` `sym_db_get_mmap_size` `sym_has_simd` `sym_version`                                                                        |
+| Column Crypto             | `sym_col_crypto_create` `sym_col_crypto_destroy` `sym_col_encrypt` `sym_col_decrypt` `sym_col_hmac` `sym_col_crypto_free_string` `sym_col_crypto_last_error` `sym_col_key_generate` `sym_col_key_rotate` `sym_col_key_free` `sym_col_error_string` |
 
- ## Security Boundary & SQL Injection Hardening
+---
 
- > Aligned with SQLite-applicable findings from `SymphonySpec/Audit/SQL 注入审计2026-11-02.md`.
+## Security Boundary & SQL Injection Hardening
 
- - **Raw SQL trust boundary**: `sym_db_exec` executes arbitrary SQL (needed for DDL/migration). **Never concatenate user input into SQL text**; bind all user input via `sym_db_exec_params` or `sym_db_bind_params` (TEXT/INT64/DOUBLE/BLOB/NULL).
- - **Stacked queries disabled**: `sym_db_exec`, `sym_db_exec_params` and `sym_db_bind_params` enforce a single-statement gate via `sqlite3_prepare_v2` + `pzTail`; `'; DROP TABLE ...'` returns `SYM_ERR_SQL`.
- - **LIKE escaping**: `sym_sql_escape_like(input, '\\')` escapes `%`, `_` and the escape character; free with `sym_free_string`; query with `... LIKE ? ESCAPE '\'`.
- - **Error sanitization**: `sym_db_set_error_detail(1)` makes `sym_db_last_error()` return generic code-only messages without leaking SQL/table/schema names; `sym_db_last_error_code()` returns the `SymphonyError` value (level 0 = detailed by default).
+Aligned with the SQLite-applicable findings from `SymphonySpec/Audit/SQL 注入审计2026-11-02.md`:
 
- | Code | Symbol | Meaning |
- |------|--------|---------|
- | 0-7 | `SYM_OK` / `SYM_ERR_OPEN` / `KEY` / `ENCRYPT` / `SQL` / `BUSY` / `NOT_FOUND` / `INTERNAL` | Core errors |
- | 8 | `SYM_ERR_NOT_SYMPHONY_DB` | Invalid `.sym` sidecar magic |
- | 9 | `SYM_ERR_VERSION_TOO_NEW` | `.sym` version newer than supported |
- | 10 | `SYM_ERR_KEY_MISMATCH` | Master key verification failed |
- | 11 | `SYM_ERR_MODE_MISMATCH` | Requested mode differs from `.sym` |
- | 12 | `SYM_ERR_METADATA` | Metadata / HMAC verification failed |
- | >=100 | `SYM_ERR_USER_RESERVED` | Reserved for user-defined codes |
+- **Raw SQL trust boundary**: `sym_db_exec` executes arbitrary SQL (needed for DDL/migration). **Never concatenate user input into SQL text**; bind all user input via `sym_db_exec_params` or `sym_db_bind_params` (TEXT/INT64/DOUBLE/BLOB/NULL).
+- **Stacked queries disabled**: `sym_db_exec`, `sym_db_exec_params` and `sym_db_bind_params` enforce a single-statement gate via `sqlite3_prepare_v2` + `pzTail`; `'; DROP TABLE ...'` returns `SYM_ERR_SQL`.
+- **LIKE escaping**: `sym_sql_escape_like(input, '\\')` escapes `%`, `_` and the escape character; free with `sym_free_string`; query with `... LIKE ? ESCAPE '\'`.
+- **Error sanitization**: `sym_db_set_error_detail(1)` makes `sym_db_last_error()` return generic code-only messages without leaking SQL/table/schema names; `sym_db_last_error_code()` returns the `SymphonyError` value (level 0 = detailed by default).
 
- ## Contributing
+### Error Codes
 
- 1. Fork this repository
- 2. Create a new branch: `Feat_xxx`
- 3. Commit your changes (follow the project's code style)
- 4. Submit a Pull Request
+| Code  | Symbol                                                       | Meaning                                       |
+| ----- | ------------------------------------------------------------ | --------------------------------------------- |
+| 0     | `SYM_OK`                                                     | Success                                       |
+| 1-7   | `SYM_ERR_OPEN` / `KEY` / `ENCRYPT` / `SQL` / `BUSY` / `NOT_FOUND` / `INTERNAL` | Core errors                |
+| 8     | `SYM_ERR_NOT_SYMPHONY_DB`                                    | Invalid `.sym` sidecar magic                  |
+| 9     | `SYM_ERR_VERSION_TOO_NEW`                                    | `.sym` version newer than supported           |
+| 10    | `SYM_ERR_KEY_MISMATCH`                                       | Master key verification failed                |
+| 11    | `SYM_ERR_MODE_MISMATCH`                                      | Requested mode differs from `.sym`            |
+| 12    | `SYM_ERR_METADATA`                                           | Metadata / HMAC verification failed           |
+| >=100 | `SYM_ERR_USER_RESERVED`                                      | Reserved for user-defined codes                |
 
- ## License
+---
 
- This repository is licensed under [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html).
+## Testing & CI
 
- For commercial use in closed-source projects, please contact the author for a commercial license.
+- **Tests**: 20 standalone test executables (`test_01` ~ `test_20`) + aggregate runner `SymphonySQLiteTests` + 9 column-crypto tests; `ctest -C Debug -j4` runs 22 entries, all passing (48 assertions)
+- **Parallel isolation**: each standalone test uses its own output directory via `SYMPHONY_TEST_DIR`, enabling conflict-free `ctest -j4` parallel runs
+- **CI** (`.github/workflows/ci.yml`):
+  - Linux / GCC and Windows / MinGW64 builds with parallel tests (`ctest -j4`)
+  - Linux ASan + UBSan
+  - gcovr coverage (produces `coverage.json`)
+  - Doxygen API documentation published to GitHub Pages
+- **API index**: `python scripts/gen_api_docs.py` generates `docs/api_index.json`; `python scripts/query_docs.py <name>` queries it
 
- ## Author
+---
 
- **Kingsley | Kaixin9611**
+## Spec Documentation System
 
- - 📧 Email: [1312144+KingsleyQi@user.noreply.gitee.com]()
+This project is paired with a dedicated specification repository, `SymphonySpec/SymphonySQLite`, the single authoritative record of architecture and decisions:
 
-------
+| Document                      | Description                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `00-INDEX.md`                 | Master index of the documentation system                                                              |
+| `01-STATE.md`                 | Single authoritative current state (version, architecture, modules, APIs, known issues)               |
+| `02-DECISIONS.md`             | Architecture Decision Records ADR-001 ~ ADR-013                                                       |
+| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-030                                                                |
+| `AI_SESSION_BOOTSTRAP.md`     | AI collaboration session rules BS-001 ~ BS-009 (including the BS-008 archiving procedure)             |
+| `plans/`                      | Implementation plans (defect remediation / test split / column crypto / encryption mode / SQL injection hardening, 10 documents) |
+| `log/`                        | Daily development logs (archived by date)                                                             |
+| `docs/archive/`               | Historical archived files                                                                             |
 
-  If you find this project helpful, please ⭐ Star it to show your support!
+Security audit archive: `SymphonySpec/Audit/SQL 注入审计2026-11-02.md` (the basis for this repository's SQL injection hardening).
+
+---
+
+## Contributing
+
+1. Fork this repository
+2. Create a new branch: `Feat_xxx`
+3. Commit your changes (follow the project's code style)
+4. Submit a Pull Request
+
+## License
+
+This repository is licensed under [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html).
+
+For commercial use in closed-source projects, please contact the author for a commercial license.
+
+## Author
+
+**Kingsley | Kaixin9611**
+
+- Email: <1312144+KingsleyQi@user.noreply.gitee.com>
+
+## Contact & Support
+
+- Commercial licensing / technical support: see above
+
+---
+
+If you find this project helpful, please Star it to show your support!
