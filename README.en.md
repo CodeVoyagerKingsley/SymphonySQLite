@@ -26,7 +26,7 @@ A high-performance SQLite wrapper library — built-in AES-256 whole-database en
 - **mmap I/O** — configurable memory-mapped I/O
 - **Database management** — online backup, key rekeying
 - **Pure C ABI** — 64 exported functions, callable from any language
-- **22 CTest entries all passing** — 20 standalone test executables + aggregate runner + 9 column-crypto tests
+- **23 CTest entries all passing** — 21 standalone test executables + aggregate runner + 9 column-crypto tests
 
 ### Performance
 
@@ -305,10 +305,10 @@ Aligned with the SQLite-applicable findings from `SymphonySpec/Audit/SQL 注入�
 
 ## Testing & CI
 
-- **Tests**: 20 standalone test executables (`test_01` ~ `test_20`) + aggregate runner `SymphonySQLiteTests` + 9 column-crypto tests; `ctest -C Debug -j4` runs 22 entries, all passing (48 assertions)
+- **Tests**: 21 standalone test executables (`test_01` ~ `test_21`) + aggregate runner `SymphonySQLiteTests` + 9 column-crypto tests; `ctest -C Debug -j4` runs 23 entries, all passing (55 assertions)
 - **Parallel isolation**: each standalone test uses its own output directory via `SYMPHONY_TEST_DIR`, enabling conflict-free `ctest -j4` parallel runs
 - **CI** (`.github/workflows/ci.yml`):
-  - Linux / GCC and Windows / MinGW64 builds with parallel tests (`ctest -j4`)
+  - Linux / GCC, Windows / MinGW64 and Windows / MSVC 2022 builds with parallel tests (`ctest -j4`)
   - Linux ASan + UBSan
   - gcovr coverage (produces `coverage.json`)
   - Doxygen API documentation published to GitHub Pages

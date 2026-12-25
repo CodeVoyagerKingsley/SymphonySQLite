@@ -48,8 +48,17 @@ endif()
 # OpenSSL 配置（可移植：优先系统/缓存/环境变量，允许用户覆盖）
 # ============================================================
 set(OPENSSL_ROOT_DIR "" CACHE PATH "OpenSSL 安装根目录（留空则自动搜索系统路径/环境变量）")
-set(OPENSSL_USE_STATIC_LIBS TRUE)
+set(OPENSSL_USE_STATIC_LIBS TRUE CACHE BOOL "Link OpenSSL statically")
 find_package(OpenSSL REQUIRED)
+
+# MSVC 运行库：默认 Debug=/MDd、Release=/MT；允许外部以 -DCMAKE_MSVC_RUNTIME_LIBRARY 覆盖（如 CI 动态 OpenSSL）
+if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+	set(SYM_MSVC_RUNTIME_OPTS
+			$<$<CONFIG:Debug>:/MDd>
+			$<$<CONFIG:Release>:/MT>
+			$<$<CONFIG:RelWithDebInfo>:/MT>
+			$<$<CONFIG:MinSizeRel>:/MT>)
+endif()
 
 # ---------- 可选特性：列级加密（动态加载 SymphonyCrypto） ----------
 option(SYMPHONY_ENABLE_COL_CRYPTO "Enable column-level crypto via dynamic SymphonyCrypto" ON)
@@ -103,7 +112,7 @@ target_include_directories(${PROJECT_NAME}
 # 编译定义（sqlite3mc + 项目）
 # ============================================================
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-		SQLITE_THREADSAFE=2
+		SQLITE_THREADSAFE=1
 		SQLITE_HAS_CODEC
 		SQLITE_TEMP_STORE=2
 		SQLITE_ENABLE_FTS5
@@ -169,12 +178,7 @@ if(WIN32)
 				/wd4996
 		)
 
-		target_compile_options(${PROJECT_NAME} PRIVATE
-				$<$<CONFIG:Debug>:/MDd>
-				$<$<CONFIG:Release>:/MT>
-				$<$<CONFIG:RelWithDebInfo>:/MT>
-				$<$<CONFIG:MinSizeRel>:/MT>
-		)
+		target_compile_options(${PROJECT_NAME} PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
 	else()
 		# 如果是 Windows 下的 MinGW，可在此处按需补充 GCC 专属编译选项
 		target_compile_options(${PROJECT_NAME} PRIVATE
@@ -273,12 +277,7 @@ if(BUILD_TESTS)
 	)
 	target_compile_options(test_col_crypto PRIVATE -std=c11)
 	if(MSVC)
-		target_compile_options(test_col_crypto PRIVATE
-				$<$<CONFIG:Debug>:/MDd>
-				$<$<CONFIG:Release>:/MT>
-				$<$<CONFIG:RelWithDebInfo>:/MT>
-				$<$<CONFIG:MinSizeRel>:/MT>
-		)
+		target_compile_options(test_col_crypto PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
 		target_link_libraries(test_col_crypto PRIVATE
 				kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib
 		)
@@ -304,12 +303,7 @@ if(BUILD_TESTS)
 		)
 		target_compile_definitions(${tgt} PRIVATE SYMPHONYSQLITE_LIBRARY)
 		if(MSVC)
-			target_compile_options(${tgt} PRIVATE
-					$<$<CONFIG:Debug>:/MDd>
-					$<$<CONFIG:Release>:/MT>
-					$<$<CONFIG:RelWithDebInfo>:/MT>
-					$<$<CONFIG:MinSizeRel>:/MT>
-			)
+			target_compile_options(${tgt} PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
 			target_link_libraries(${tgt} PRIVATE
 					kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib
 			)
@@ -360,6 +354,7 @@ if(BUILD_TESTS)
 				test_18_async_drain
 				test_19_encrypt_mode
 				test_20_sql_injection
+				test_21_rekey_backup
 		)
 		foreach(t ${SINGLE_TEST_NAMES})
 			set(src "test/${t}.cpp")
@@ -394,12 +389,7 @@ if(BUILD_EXAMPLES)
 			${CMAKE_CURRENT_SOURCE_DIR}/src
 	)
 	if(MSVC)
-		target_compile_options(column_crypto_example PRIVATE
-				$<$<CONFIG:Debug>:/MDd>
-				$<$<CONFIG:Release>:/MT>
-				$<$<CONFIG:RelWithDebInfo>:/MT>
-				$<$<CONFIG:MinSizeRel>:/MT>
-		)
+		target_compile_options(column_crypto_example PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
 		target_link_libraries(column_crypto_example PRIVATE
 				kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib
 		)
@@ -430,12 +420,7 @@ if(BUILD_KEYGEN)
 				shell32.lib ole32.lib oleaut32.lib uuid.lib comdlg32.lib
 				advapi32.lib ws2_32.lib crypt32.lib
 		)
-		target_compile_options(SymphonyKeygen PRIVATE
-				$<$<CONFIG:Debug>:/MDd>
-				$<$<CONFIG:Release>:/MT>
-				$<$<CONFIG:RelWithDebInfo>:/MT>
-				$<$<CONFIG:MinSizeRel>:/MT>
-		)
+		target_compile_options(SymphonyKeygen PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
 	else()
 		target_link_libraries(SymphonyKeygen PRIVATE
 				OpenSSL::Crypto

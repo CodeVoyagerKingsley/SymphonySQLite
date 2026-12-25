@@ -45,6 +45,24 @@ jobs:
       - name: Parallel tests (ctest -j4)
         run: ctest --test-dir build -C Release -j4 --output-on-failure
 
+  windows-msvc:
+    name: Windows / MSVC 2022 (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenSSL
+        run: choco install openssl -y --no-progress
+      - name: Configure
+        run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          -DOPENSSL_ROOT_DIR="C:/Program Files/OpenSSL"
+          -DOPENSSL_USE_STATIC_LIBS=FALSE
+          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL
+      - name: Build
+        run: cmake --build build --config Release -j4
+      - name: Parallel tests (ctest -j4)
+        run: ctest --test-dir build -C Release -j4 --output-on-failure
+
   sanitizer:
     name: Linux / ASan + UBSan
     runs-on: ubuntu-latest

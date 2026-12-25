@@ -193,9 +193,18 @@ static std::string readFile(const char *path) {
 }
 
 // 将加密的 AES 密钥写入 .key 文件
+// 注意：Windows 下对已存在的隐藏文件以 "wb" 打开会失败（EACCES），
+// 必须先清除隐藏属性再覆盖，否则库密钥与 .key 文件不一致（NEVER-028 根因类）。
 static bool writeEncryptedKeyToFile(const char* dbPath,
                                      const unsigned char* cipher, size_t cipherLen) {
     std::string keyPath = std::string(dbPath) + ".key";
+
+#ifdef _WIN32
+    DWORD attrs = GetFileAttributesA(keyPath.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN)) {
+        SetFileAttributesA(keyPath.c_str(), FILE_ATTRIBUTE_NORMAL);
+    }
+#endif
 
     // XOR 混淆/还原（对称操作，非加密）
     std::vector<unsigned char> obfuscated(cipher, cipher + cipherLen);
@@ -203,10 +212,12 @@ static bool writeEncryptedKeyToFile(const char* dbPath,
 
     FILE* f = fopen(keyPath.c_str(), "wb");
     if (!f) return false;
-    fwrite(FILE_MAGIC_START, 1, 4, f);
-    fwrite(FILE_MAGIC_END, 1, 4, f);
-    fwrite(obfuscated.data(), 1, obfuscated.size(), f);
+    bool ok = fwrite(FILE_MAGIC_START, 1, 4, f) == 4 &&
+              fwrite(FILE_MAGIC_END, 1, 4, f) == 4 &&
+              fwrite(obfuscated.data(), 1, obfuscated.size(), f) == obfuscated.size();
+    ok = (fflush(f) == 0) && ok;
     fclose(f);
+    if (!ok) return false;
 
 #ifdef _WIN32
     SetFileAttributesA(keyPath.c_str(), FILE_ATTRIBUTE_HIDDEN);
@@ -497,7 +508,13 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_encrypted(
         return schemaErr;
     }
 
-    writeEncryptedKeyToFile(path, encryptedKey, encryptedLen);
+    if (!writeEncryptedKeyToFile(path, encryptedKey, encryptedLen)) {
+        free(encryptedKey);
+        memset(aesKey, 0, AES_KEY_SIZE);
+        sqlite3_close(db->handle);
+        delete db;
+        return SYM_ERR_KEY;
+    }
     free(encryptedKey);
 
     // 擦除栈上的密钥明文
@@ -566,7 +583,13 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_with_pem(
         return schemaErr;
     }
 
-    writeEncryptedKeyToFile(path, encryptedKey, encryptedLen);
+    if (!writeEncryptedKeyToFile(path, encryptedKey, encryptedLen)) {
+        free(encryptedKey);
+        memset(aesKey, 0, AES_KEY_SIZE);
+        sqlite3_close(db->handle);
+        delete db;
+        return SYM_ERR_KEY;
+    }
     free(encryptedKey);
 
     memset(aesKey, 0, AES_KEY_SIZE);
@@ -806,7 +829,13 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_builtin(
         return schemaErr;
     }
 
-    writeEncryptedKeyToFile(path, encryptedKey, encryptedLen);
+    if (!writeEncryptedKeyToFile(path, encryptedKey, encryptedLen)) {
+        free(encryptedKey);
+        memset(aesKey, 0, AES_KEY_SIZE);
+        sqlite3_close(db->handle);
+        delete db;
+        return SYM_ERR_KEY;
+    }
     free(encryptedKey);
 
     // 擦除栈上的密钥明文
@@ -2260,26 +2289,176 @@ bool openReaderConnection(SymphonyDB *db) {
 // 数据库管理
 // ============================================================
 
+// ============================================================
+// 密钥生命周期辅助：rekey/backup 与 .key/.sym sidecar 一致性
+// ============================================================
+
+// 解析当前库的 AES 数据密钥原始字节（keyMode 0 取内存，1/2/3 从 .key 解包）
+static bool resolveDataKeyBytes(SymphonyDB *db, std::vector<unsigned char> *outKey) {
+    if (!db || !outKey) return false;
+    outKey->clear();
+    if (db->keyMode == 0) {
+        if (db->aesKeyPlain.empty()) return false;
+        outKey->assign(db->aesKeyPlain.begin(), db->aesKeyPlain.end());
+        return true;
+    }
+    unsigned char *encryptedKey = nullptr;
+    size_t encryptedLen = 0;
+    if (!readEncryptedKeyFromFile(db->filePath.c_str(), &encryptedKey, &encryptedLen)) {
+        return false;
+    }
+    std::string privPem;
+    if (db->keyMode == 1) privPem = readFile((db->storageDir + "/private.pem").c_str());
+    else if (db->keyMode == 2) privPem = loadBuiltinPrivateKey();
+    else privPem = db->externalPrivateKeyPEM;
+
+    unsigned char *plainKey = nullptr;
+    size_t plainLen = 0;
+    bool ok = !privPem.empty() &&
+              rsaDecrypt(encryptedKey, encryptedLen, privPem.c_str(), &plainKey, &plainLen);
+    free(encryptedKey);
+    if (ok && plainKey && plainLen > 0) {
+        outKey->assign(plainKey, plainKey + plainLen);
+        memset(plainKey, 0, plainLen);
+        free(plainKey);
+        return true;
+    }
+    if (plainKey) { memset(plainKey, 0, plainLen); free(plainKey); }
+    return false;
+}
+
+// 拷贝 sidecar 文件（.key/.sym）；源不存在时静默跳过
+static bool copySidecarFile(const std::string &srcPath, const std::string &dstPath) {
+    FILE *src = fopen(srcPath.c_str(), "rb");
+    if (!src) return true; // 不存在则无需拷贝
+#ifdef _WIN32
+    // Windows 下目标若为已存在的隐藏文件，先清属性再覆盖
+    DWORD attrs = GetFileAttributesA(dstPath.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN)) {
+        SetFileAttributesA(dstPath.c_str(), FILE_ATTRIBUTE_NORMAL);
+    }
+#endif
+    FILE *dst = fopen(dstPath.c_str(), "wb");
+    if (!dst) { fclose(src); return false; }
+    char buf[8192];
+    size_t n;
+    bool ok = true;
+    while ((n = fread(buf, 1, sizeof(buf), src)) > 0) {
+        if (fwrite(buf, 1, n, dst) != n) { ok = false; break; }
+    }
+    ok = (fflush(dst) == 0) && ok;
+    fclose(src);
+    fclose(dst);
+    return ok;
+}
+
+// rekey 成功后同步持久化密钥状态：.key 重新包装、.sym 刷新、内存明文更新
+static bool syncKeyStateAfterRekey(SymphonyDB *db, const char *newAesKey, int keyLen) {
+    std::vector<unsigned char> wrapped;
+
+    if (db->keyMode == 0) {
+        // 主密钥即 AES 密钥：更新内存明文（Reader/备份依赖）
+        db->aesKeyPlain.assign(newAesKey, newAesKey + keyLen);
+    } else {
+        // keyMode 1/2/3：用 RSA 公钥重新包装新 AES 密钥并重写 .key
+        std::string pubPem;
+        if (db->keyMode == 1) pubPem = readFile((db->storageDir + "/public.pem").c_str());
+        else if (db->keyMode == 2) pubPem = loadBuiltinPublicKey();
+        else pubPem = derivePublicPemFromPrivate(db->externalPrivateKeyPEM.c_str());
+
+        unsigned char *cipher = nullptr;
+        size_t cipherLen = 0;
+        if (pubPem.empty() ||
+            !rsaEncrypt((const unsigned char *) newAesKey, keyLen, pubPem.c_str(),
+                        &cipher, &cipherLen)) {
+            return false;
+        }
+        bool ok = writeEncryptedKeyToFile(db->filePath.c_str(), cipher, cipherLen);
+        wrapped.assign(cipher, cipher + cipherLen);
+        memset(cipher, 0, cipherLen);
+        free(cipher);
+        if (!ok) return false;
+    }
+
+    // 刷新 .sym sidecar（若存在）：keyMode 0 主密钥哈希变化，1/2/3 包装密钥变化
+    uint8_t symMode = 0, symKeyMode = 0;
+    if (peekSymSidecar(db->filePath.c_str(), nullptr, &symMode, &symKeyMode) == SYM_OK) {
+        SymEncryptConfig cfg = {};
+        cfg.mode = (SymEncryptMode) symMode;
+        SymEncryptConfig mkCfg = {};
+        if (db->keyMode == 0) {
+            // keyMode 0：主密钥即 AES 密钥（已变更为 newAesKey）
+            mkCfg.master_key = newAesKey;
+            mkCfg.master_key_len = keyLen;
+        }
+        mkCfg.storage_dir = db->storageDir.c_str();
+        mkCfg.private_key_pem = db->externalPrivateKeyPEM.c_str();
+        std::vector<unsigned char> masterKey = resolveSymMasterKey(&mkCfg, db->keyMode);
+        if (masterKey.empty()) return false;
+        bool ok = writeSymSidecar(db->filePath.c_str(), &cfg, db->keyMode,
+                                  masterKey, wrapped.data(), wrapped.size());
+        memset(masterKey.data(), 0, masterKey.size());
+        if (!ok) return false;
+    }
+    return true;
+}
+
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_rekey(
     SymphonyDB *db,
     const char *newAesKey,
     int keyLen) {
     if (!db || !db->handle || !newAesKey || keyLen <= 0) return SYM_ERR_INTERNAL;
 
-    sqlite3_exec(db->handle, "PRAGMA wal_checkpoint(TRUNCATE)", nullptr, nullptr, nullptr);
+    // sqlite3mc 的 rekey 不支持 WAL 日志模式：先切 DELETE（隐含 checkpoint），完成后再恢复 WAL
+    std::string prevJournalMode;
+    {
+        sqlite3_stmt *st = nullptr;
+        if (sqlite3_prepare_v2(db->handle, "PRAGMA journal_mode", -1, &st, nullptr) == SQLITE_OK) {
+            if (sqlite3_step(st) == SQLITE_ROW) {
+                const unsigned char *t = sqlite3_column_text(st, 0);
+                if (t) prevJournalMode = (const char *) t;
+            }
+            sqlite3_finalize(st);
+        }
+    }
+    bool wasWal = (prevJournalMode == "wal");
+    if (wasWal) {
+        sqlite3_exec(db->handle, "PRAGMA wal_checkpoint(TRUNCATE)", nullptr, nullptr, nullptr);
+        sqlite3_exec(db->handle, "PRAGMA journal_mode=DELETE", nullptr, nullptr, nullptr);
+    }
 
     int rc = sqlite3_rekey(db->handle, newAesKey, keyLen);
     if (rc != SQLITE_OK) {
-        db->lastError = sqlite3_errmsg(db->handle);
+        if (wasWal) sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
+        setSymLastError(db, SYM_ERR_KEY, sqlite3_errmsg(db->handle));
         return SYM_ERR_KEY;
+    }
+
+    if (wasWal) {
+        sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
     }
 
     char *errMsg = nullptr;
     if (sqlite3_exec(db->handle, "SELECT count(*) FROM sqlite_master",
                      nullptr, nullptr, &errMsg) != SQLITE_OK) {
-        db->lastError = errMsg ? errMsg : "Rekey verification failed";
+        setSymLastError(db, SYM_ERR_KEY, errMsg ? errMsg : "Rekey verification failed");
         sqlite3_free(errMsg);
         return SYM_ERR_KEY;
+    }
+
+    // 同步持久化密钥状态（.key / .sym / 内存明文），失败则库已换钥但文件不匹配
+    if (!syncKeyStateAfterRekey(db, newAesKey, keyLen)) {
+        setSymLastError(db, SYM_ERR_KEY,
+                        "Rekey succeeded but sidecar update failed; "
+                        "retry sym_db_rekey with the same key to repair");
+        return SYM_ERR_KEY;
+    }
+
+    // 重建 Reader 连接：旧连接持有旧密钥，rekey 后无法读取
+    if (db->reader && db->reader->handle) {
+        sqlite3_close_v2(db->reader->handle); // close_v2 延迟销毁，在途语句安全
+        db->reader->handle = nullptr;
+        openReaderConnection(db);
     }
 
     return SYM_OK;
@@ -2290,21 +2469,51 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_backup(
     const char *backupPath) {
     if (!db || !db->handle || !backupPath) return SYM_ERR_INTERNAL;
 
-    // Checkpoint the WAL to ensure all data is in the main database file
-    // before copying, preventing an inconsistent backup (NEVER-013)
-    sqlite3_exec(db->handle, "PRAGMA wal_checkpoint(TRUNCATE)", nullptr, nullptr, nullptr);
+    // 1. 解析当前数据密钥（备份与源库使用同一密钥）
+    std::vector<unsigned char> dataKey;
+    if (!resolveDataKeyBytes(db, &dataKey)) {
+        setSymLastError(db, SYM_ERR_KEY, "Cannot resolve data key for backup");
+        return SYM_ERR_KEY;
+    }
 
-    // Copy the encrypted database file. The backup retains the same encryption
-    // key as the source, so it can be opened with sym_db_open + the same key.
-    std::ifstream src(db->filePath, std::ios::binary);
-    std::ofstream dst(backupPath, std::ios::binary);
-    if (!src || !dst) {
-        db->lastError = "Failed to copy database file";
+    // 2. 以同密钥打开目标库（sqlite3mc 对目标页加密，Backup API 页级拷贝持源端读快照，
+    //    免受异步写入/自动 checkpoint 影响 —— 修订 ADR-011 的"未加密备份"结论）
+    sqlite3 *dst = nullptr;
+    if (sqlite3_open(backupPath, &dst) != SQLITE_OK) {
+        if (dst) sqlite3_close(dst);
+        setSymLastError(db, SYM_ERR_OPEN, "Cannot open backup destination");
+        return SYM_ERR_OPEN;
+    }
+    if (sqlite3_key(dst, dataKey.data(), (int) dataKey.size()) != SQLITE_OK) {
+        sqlite3_close(dst);
+        setSymLastError(db, SYM_ERR_KEY, "Cannot apply key to backup destination");
+        return SYM_ERR_KEY;
+    }
+
+    sqlite3_backup *bak = sqlite3_backup_init(dst, "main", db->handle, "main");
+    if (!bak) {
+        setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(dst));
+        sqlite3_close(dst);
         return SYM_ERR_SQL;
     }
-    dst << src.rdbuf();
-    src.close();
-    dst.close();
+    int rc = sqlite3_backup_step(bak, -1);
+    sqlite3_backup_finish(bak);
+    if (rc != SQLITE_DONE) {
+        sqlite3_close(dst);
+        setSymLastError(db, SYM_ERR_SQL, "Backup copy failed before completion");
+        return SYM_ERR_SQL;
+    }
+    sqlite3_close(dst);
 
+    // 3. sidecar 跟随：.key（RSA 包装密钥）与 .sym（模式自描述）一并拷贝，
+    //    保证 open_encrypted/open_builtin/open_with_pem/open_ex 可直接打开备份
+    std::string srcPath = db->filePath;
+    if (!copySidecarFile(srcPath + ".key", std::string(backupPath) + ".key") ||
+        !copySidecarFile(srcPath + ".sym", std::string(backupPath) + ".sym")) {
+        setSymLastError(db, SYM_ERR_METADATA, "Failed to copy key sidecar files");
+        return SYM_ERR_METADATA;
+    }
+
+    memset(dataKey.data(), 0, dataKey.size());
     return SYM_OK;
 }

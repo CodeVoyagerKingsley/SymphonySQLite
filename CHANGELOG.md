@@ -24,10 +24,17 @@ All notable changes to SymphonySQLite are documented here.
 - Stale hidden `<name>.db.key` files polluting RSA reopen tests (`SYM_ERR_KEY`) | 修复遗留隐藏 `<name>.db.key` 导致 RSA 重开测试失败
 - Double-free in `rsaDecrypt` and `unique_ptr` ownership in RSA/key-file routines | 修复 `rsaDecrypt` 双重释放，统一 `unique_ptr` 所有权
 - Compile-time PLACEHOLDER guard for built-in RSA keys (NEVER-018) | 内置 RSA 密钥占位符编译期拦截（NEVER-018）
+- Key lifecycle hardening: `sym_db_rekey` syncs `.key`/`.sym`/in-memory key and rebuilds Reader; handles WAL journal mode switch (sqlite3mc rekey unsupported in WAL) | 密钥生命周期加固：`sym_db_rekey` 同步 `.key`/`.sym`/内存密钥并重建 Reader，自动处理 WAL 模式切换（sqlite3mc rekey 不支持 WAL）
+- `sym_db_backup` rewritten: keyed destination + SQLite Backup API for a consistent encrypted snapshot, copies `.key`/`.sym` sidecars alongside | 重写 `sym_db_backup`：目标库先 sqlite3_key 再用 Backup API 生成一致加密快照，并复制 `.key`/`.sym` sidecar
+- `writeEncryptedKeyToFile` clears Windows hidden attribute before overwrite, checks write results; all 3 call sites check the return value | `writeEncryptedKeyToFile` 覆盖前清除 Windows 隐藏属性并检查写入结果，3 处调用点检查返回值
+- AsyncWriteQueue retries `BEGIN IMMEDIATE` and falls back to per-task execution instead of silently dropping batches | AsyncWriteQueue 对 BEGIN 失败重试并降级逐条执行，不再静默丢弃任务
+- `SQLITE_THREADSAFE=1` (serialized) for safe concurrent use of a connection by writer thread and caller | `SQLITE_THREADSAFE=1`（串行化），保障 Writer 线程与调用方并发使用同一连接
+- CI adds Windows / MSVC 2022 job; `OPENSSL_USE_STATIC_LIBS` and `CMAKE_MSVC_RUNTIME_LIBRARY` are overridable cache options | CI 新增 Windows / MSVC 2022 job；OpenSSL 静态链接与 MSVC CRT 运行库改为可覆盖缓存选项
+- New test `test_21_rekey_backup` (7 assertions) covering rekey/backup sidecar consistency and hidden `.key` overwrite | 新增 `test_21_rekey_backup`（7 断言）覆盖 rekey/backup sidecar 一致性与隐藏 `.key` 覆盖写
 
 ### Verification
-- `ctest -C Debug -j4`: 21/21 passing (19 standalone + aggregate + column crypto; 30 assertions + 9 col crypto) | 21/21 全通过（30 断言 + 9 列加密）
-- 19 independent tests parallel 11.3s vs ~33s serial | 19 项独立测试并行 11.3s（串行约 33s）
+- `ctest -C Debug -j4`: 23/23 passing (21 standalone + aggregate + column crypto; 46 + 9 = 55 assertions) | 23/23 全通过（46 + 9 = 55 断言）
+- 21 independent tests parallel under 12s vs ~35s serial | 21 项独立测试并行 12 秒内（串行约 35 秒）
 - Project sources compile with zero warnings | 自研源码零编译警告
 
 ## [2.5.0] - 2026-12-22

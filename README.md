@@ -26,7 +26,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - **mmap 内存映射 I/O** — 可配置
 - **数据库管理** — 在线备份、密钥更换
 - **纯 C ABI** — 64 个导出函数，任何语言可调用
-- **22 项 CTest 全绿** — 20 组独立测试可执行 + 汇总入口 + 9 项列加密测试
+- **23 项 CTest 全绿** — 21 组独立测试可执行 + 汇总入口 + 9 项列加密测试
 
 ### 性能
 
@@ -305,10 +305,10 @@ sym_db_create_builtin("mydata.db", &db);
 
 ## 测试与 CI
 
-- **测试**：20 个独立测试可执行（`test_01` ~ `test_20`）+ 汇总入口 `SymphonySQLiteTests` + 9 项列加密测试，`ctest -C Debug -j4` 共 22 项全部通过（48 断言）
+- **测试**：21 个独立测试可执行（`test_01` ~ `test_21`）+ 汇总入口 `SymphonySQLiteTests` + 9 项列加密测试，`ctest -C Debug -j4` 共 23 项全部通过（55 断言）
 - **并行隔离**：每个独立测试通过 `SYMPHONY_TEST_DIR` 使用专属输出目录，支持 `ctest -j4` 无冲突并行
 - **CI**（`.github/workflows/ci.yml`）：
-  - Linux / GCC 与 Windows / MinGW64 构建并行测试（`ctest -j4`）
+  - Linux / GCC、Windows / MinGW64 与 Windows / MSVC 2022 构建并行测试（`ctest -j4`）
   - Linux ASan + UBSan 动态检测
   - gcovr 覆盖率（产出 `coverage.json`）
   - Doxygen API 文档发布到 GitHub Pages

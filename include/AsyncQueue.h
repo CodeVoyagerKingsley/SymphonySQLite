@@ -42,6 +42,7 @@ public:
 
 private:
     void writerLoop();
+    void executeBatch(WriteTask* items, size_t count);
 
     struct SymphonyDB* db_;
     moodycamel::ConcurrentQueue<WriteTask> queue_;
