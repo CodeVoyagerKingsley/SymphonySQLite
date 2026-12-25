@@ -19,6 +19,8 @@
 #include <cstdio>
 #include <vector>
 #include <memory>
+#include <atomic>
+#include <cctype>
 
 // sqlite3mc 头文件
 extern "C" {
@@ -50,6 +52,7 @@ extern "C" {
 static const char *FILE_MAGIC_START = "SYMK";
 static const char *FILE_MAGIC_END = "SYME";
 static const int AES_KEY_SIZE = 32;
+static void setSymLastError(SymphonyDB *db, SymphonyError code, const char *msg);
 // XOR 混淆/还原（对称操作，非加密）
 static void xorObfuscate(unsigned char* data, size_t len) {
     for (size_t i = 0; i < len; i++) {
@@ -289,14 +292,14 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open(
 
     int rc = sqlite3_open(path, &db->handle);
     if (rc != SQLITE_OK) {
-        db->lastError = sqlite3_errmsg(db->handle);
+        setSymLastError(db, SYM_ERR_OPEN, sqlite3_errmsg(db->handle));
         delete db;
         return SYM_ERR_OPEN;
     }
 
     rc = sqlite3_key(db->handle, aesKey, keyLen);
     if (rc != SQLITE_OK) {
-        db->lastError = sqlite3_errmsg(db->handle);
+        setSymLastError(db, SYM_ERR_KEY, sqlite3_errmsg(db->handle));
         sqlite3_close(db->handle);
         delete db;
         return SYM_ERR_KEY;
@@ -978,15 +981,42 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin_with_key(
 // 基础 SQL 执行
 // ============================================================
 
+// 单语句门禁：禁止堆叠查询（'; DROP TABLE ...'）
+static bool hasTrailingSql(const char *tail) {
+    if (!tail) return false;
+    while (*tail && std::isspace((unsigned char)*tail)) tail++;
+    return *tail != '\0';
+}
+
+static void setSymLastError(SymphonyDB *db, SymphonyError code, const char *msg) {
+    if (!db) return;
+    db->lastErrorCode = (int)code;
+    db->lastError = msg ? msg : "Unknown error";
+}
+
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec(
     SymphonyDB *db, const char *sql) {
     if (!db || !db->handle || !sql) return SYM_ERR_INTERNAL;
 
-    char *errMsg = nullptr;
-    int rc = sqlite3_exec(db->handle, sql, nullptr, nullptr, &errMsg);
+    sqlite3_stmt *stmt = nullptr;
+    const char *tail = nullptr;
+    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &stmt, &tail);
     if (rc != SQLITE_OK) {
-        db->lastError = errMsg ? errMsg : "Unknown SQL error";
-        sqlite3_free(errMsg);
+        setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(db->handle));
+        return SYM_ERR_SQL;
+    }
+    if (hasTrailingSql(tail)) {
+        if (stmt) sqlite3_finalize(stmt);
+        setSymLastError(db, SYM_ERR_SQL, "Stacked queries are not allowed");
+        return SYM_ERR_SQL;
+    }
+    if (!stmt) return SYM_OK; // 空语句或纯注释
+
+    rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+
+    if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
+        setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(db->handle));
         return SYM_ERR_SQL;
     }
     return SYM_OK;
@@ -1000,11 +1030,18 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_params(
     if (!db || !db->handle || !sql) return SYM_ERR_INTERNAL;
 
     sqlite3_stmt *stmt = nullptr;
-    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &stmt, nullptr);
+    const char *tail = nullptr;
+    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &stmt, &tail);
     if (rc != SQLITE_OK) {
-        db->lastError = sqlite3_errmsg(db->handle);
+        setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(db->handle));
         return SYM_ERR_SQL;
     }
+    if (hasTrailingSql(tail)) {
+        if (stmt) sqlite3_finalize(stmt);
+        setSymLastError(db, SYM_ERR_SQL, "Stacked queries are not allowed");
+        return SYM_ERR_SQL;
+    }
+    if (!stmt) return SYM_OK;
 
     for (int i = 0; i < paramCount; i++) {
         sqlite3_bind_text(stmt, i + 1, params[i] ? params[i] : "", -1, SQLITE_TRANSIENT);
@@ -1014,7 +1051,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_params(
     sqlite3_finalize(stmt);
 
     if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
-        db->lastError = sqlite3_errmsg(db->handle);
+        setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(db->handle));
         return SYM_ERR_SQL;
     }
 
@@ -1034,11 +1071,18 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_bind_params(
     if (!params && paramCount > 0) return SYM_ERR_INTERNAL;
 
     sqlite3_stmt *stmt = nullptr;
-    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &stmt, nullptr);
+    const char *tail = nullptr;
+    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &stmt, &tail);
     if (rc != SQLITE_OK) {
-        db->lastError = sqlite3_errmsg(db->handle);
+        setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(db->handle));
         return SYM_ERR_SQL;
     }
+    if (hasTrailingSql(tail)) {
+        if (stmt) sqlite3_finalize(stmt);
+        setSymLastError(db, SYM_ERR_SQL, "Stacked queries are not allowed");
+        return SYM_ERR_SQL;
+    }
+    if (!stmt) return SYM_OK;
 
     for (int i = 0; i < paramCount; i++) {
         switch (params[i].type) {
@@ -1072,7 +1116,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_bind_params(
     sqlite3_finalize(stmt);
 
     if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
-        db->lastError = sqlite3_errmsg(db->handle);
+        setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(db->handle));
         return SYM_ERR_SQL;
     }
 
@@ -1925,11 +1969,59 @@ SYMPHONYSQLITE_EXPORT void sym_free_encrypted_columns(SymEncryptedColumnInfo *co
 }
 
 // ============================================================
+// SQL 注入防护辅助与错误信息控制（审计对齐）
+// ============================================================
+
+static std::atomic<int> g_errorDetailLevel{0};
+
+SYMPHONYSQLITE_EXPORT char *sym_sql_escape_like(const char *input, char escapeChar) {
+    if (!input) return nullptr;
+    if (escapeChar == 0) escapeChar = '\\';
+    size_t len = std::strlen(input);
+    // 最坏情况每个字符都需要转义
+    char *out = (char *)malloc(len * 2 + 1);
+    if (!out) return nullptr;
+    size_t j = 0;
+    for (size_t i = 0; i < len; i++) {
+        char c = input[i];
+        if (c == '%' || c == '_' || c == escapeChar) out[j++] = escapeChar;
+        out[j++] = c;
+    }
+    out[j] = '\0';
+    return out;
+}
+
+SYMPHONYSQLITE_EXPORT void sym_db_set_error_detail(int level) {
+    g_errorDetailLevel.store(level >= 1 ? 1 : 0);
+}
+
+SYMPHONYSQLITE_EXPORT int sym_db_last_error_code(SymphonyDB *db) {
+    return db ? db->lastErrorCode : (int)SYM_ERR_INTERNAL;
+}
+
+// ============================================================
 // 错误信息
 // ============================================================
 
 SYMPHONYSQLITE_EXPORT const char *sym_db_last_error(SymphonyDB *db) {
     if (!db) return "Null database handle";
+    if (g_errorDetailLevel.load() >= 1) {
+        switch (db->lastErrorCode) {
+            case SYM_ERR_OPEN:      return "Database open error (code 1); details suppressed";
+            case SYM_ERR_KEY:       return "Key error (code 2); details suppressed";
+            case SYM_ERR_ENCRYPT:   return "Encryption error (code 3); details suppressed";
+            case SYM_ERR_SQL:       return "SQL error (code 4); details suppressed";
+            case SYM_ERR_BUSY:      return "Database busy (code 5); details suppressed";
+            case SYM_ERR_NOT_FOUND: return "Resource not found (code 6); details suppressed";
+            case SYM_ERR_INTERNAL:  return "Internal error (code 7); details suppressed";
+            case SYM_ERR_NOT_SYMPHONY_DB: return "Invalid sidecar magic (code 8); details suppressed";
+            case SYM_ERR_VERSION_TOO_NEW: return "Metadata version too new (code 9); details suppressed";
+            case SYM_ERR_KEY_MISMATCH:    return "Key mismatch (code 10); details suppressed";
+            case SYM_ERR_MODE_MISMATCH:   return "Mode mismatch (code 11); details suppressed";
+            case SYM_ERR_METADATA:        return "Metadata error (code 12); details suppressed";
+            default: return "Error details suppressed";
+        }
+    }
     return db->lastError.c_str();
 }
 

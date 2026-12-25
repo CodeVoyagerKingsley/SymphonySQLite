@@ -12,7 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 
-#if defined(__SSE4_2__) || defined(__AVX2__) || defined(_MSC_VER)
+// 与 CMake option SYMPHONY_ENABLE_SIMD（编译宏 SYMPHONY_USE_SIMD）双重对齐，
+// 避免 MSVC 下仅凭 _MSC_VER 恒真启用 AVX2 指令导致非法指令风险
+#if defined(SYMPHONY_USE_SIMD) && (defined(__SSE4_2__) || defined(__AVX2__) || defined(_MSC_VER))
     #define SYM_HAS_SIMD 1
     #include <immintrin.h>
     #include <nmmintrin.h>

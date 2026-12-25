@@ -37,6 +37,7 @@ struct ReaderContext {
 struct SymphonyDB {
     sqlite3* handle;
     std::string lastError;
+    int lastErrorCode = 0;
     std::mutex mutex;
     std::string filePath;
     AsyncWriteQueue* asyncQueue;

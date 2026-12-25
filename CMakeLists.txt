@@ -359,6 +359,7 @@ if(BUILD_TESTS)
 				test_17_version
 				test_18_async_drain
 				test_19_encrypt_mode
+				test_20_sql_injection
 		)
 		foreach(t ${SINGLE_TEST_NAMES})
 			set(src "test/${t}.cpp")

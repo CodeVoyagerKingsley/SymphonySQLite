@@ -432,6 +432,19 @@ SYMPHONYSQLITE_EXPORT void sym_free_encrypted_columns(
 );
 
 // ============================================================
+// SQL 注入防护辅助与错误信息控制（审计对齐）
+// ============================================================
+
+/** 转义 LIKE 通配符（% / _ / 转义符本身）；返回 malloc 字符串，用 sym_free_string 释放 */
+SYMPHONYSQLITE_EXPORT char *sym_sql_escape_like(const char *input, char escapeChar);
+
+/** 错误信息脱敏级别：0=详细（默认），>=1=脱敏（仅返回通用错误码描述） */
+SYMPHONYSQLITE_EXPORT void sym_db_set_error_detail(int level);
+
+/** 获取最近一次错误码（SymphonyError 枚举值） */
+SYMPHONYSQLITE_EXPORT int sym_db_last_error_code(SymphonyDB *db);
+
+// ============================================================
 // 错误信息
 // ============================================================
 

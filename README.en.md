@@ -249,6 +249,25 @@
 
 ------
 
+ ## Security Boundary & SQL Injection Hardening
+
+ > Aligned with SQLite-applicable findings from `SymphonySpec/Audit/SQL 注入审计2026-11-02.md`.
+
+ - **Raw SQL trust boundary**: `sym_db_exec` executes arbitrary SQL (needed for DDL/migration). **Never concatenate user input into SQL text**; bind all user input via `sym_db_exec_params` or `sym_db_bind_params` (TEXT/INT64/DOUBLE/BLOB/NULL).
+ - **Stacked queries disabled**: `sym_db_exec`, `sym_db_exec_params` and `sym_db_bind_params` enforce a single-statement gate via `sqlite3_prepare_v2` + `pzTail`; `'; DROP TABLE ...'` returns `SYM_ERR_SQL`.
+ - **LIKE escaping**: `sym_sql_escape_like(input, '\\')` escapes `%`, `_` and the escape character; free with `sym_free_string`; query with `... LIKE ? ESCAPE '\'`.
+ - **Error sanitization**: `sym_db_set_error_detail(1)` makes `sym_db_last_error()` return generic code-only messages without leaking SQL/table/schema names; `sym_db_last_error_code()` returns the `SymphonyError` value (level 0 = detailed by default).
+
+ | Code | Symbol | Meaning |
+ |------|--------|---------|
+ | 0-7 | `SYM_OK` / `SYM_ERR_OPEN` / `KEY` / `ENCRYPT` / `SQL` / `BUSY` / `NOT_FOUND` / `INTERNAL` | Core errors |
+ | 8 | `SYM_ERR_NOT_SYMPHONY_DB` | Invalid `.sym` sidecar magic |
+ | 9 | `SYM_ERR_VERSION_TOO_NEW` | `.sym` version newer than supported |
+ | 10 | `SYM_ERR_KEY_MISMATCH` | Master key verification failed |
+ | 11 | `SYM_ERR_MODE_MISMATCH` | Requested mode differs from `.sym` |
+ | 12 | `SYM_ERR_METADATA` | Metadata / HMAC verification failed |
+ | >=100 | `SYM_ERR_USER_RESERVED` | Reserved for user-defined codes |
+
  ## Contributing
 
  1. Fork this repository

@@ -253,6 +253,25 @@ SymphonySQLite：一个让 SQLite 拥有企业级加密和超快写入速度的 
 
 ------
 
+ ## 安全边界与 SQL 注入防护（审计对齐）
+
+ > 依据 `SymphonySpec/Audit/SQL 注入审计2026-11-02.md` 中适用于 SQLite 的条目加固。
+
+ - **raw 接口信任边界**：`sym_db_exec` 允许执行任意 SQL（DDL/迁移需要），**SQL 文本位严禁拼接用户输入**；所有用户输入必须走 `sym_db_exec_params` 或 `sym_db_bind_params`（TEXT/INT64/DOUBLE/BLOB/NULL 类型化绑定）。
+ - **堆叠查询默认禁用**：`sym_db_exec` / `sym_db_exec_params` / `sym_db_bind_params` 均通过 `sqlite3_prepare_v2` + `pzTail` 单语句门禁，`' ; DROP TABLE ...'` 返回 `SYM_ERR_SQL`。
+ - **LIKE 通配符转义**：`sym_sql_escape_like(input, '\\')` 转义 `%` / `_` / `\`，返回 `malloc` 串，`sym_free_string` 释放；查询使用 `... LIKE ? ESCAPE '\'`。
+ - **错误信息脱敏**：`sym_db_set_error_detail(1)` 开启后 `sym_db_last_error()` 仅返回通用错误码描述，不泄露 SQL/表名/库结构；`sym_db_last_error_code()` 返回 `SymphonyError` 数值（默认级别 0 为详细模式）。
+
+ | 错误码 | 符号 | 含义 |
+ |--------|------|------|
+ | 0~7 | `SYM_OK` / `SYM_ERR_OPEN` / `KEY` / `ENCRYPT` / `SQL` / `BUSY` / `NOT_FOUND` / `INTERNAL` | 基础错误 |
+ | 8 | `SYM_ERR_NOT_SYMPHONY_DB` | `.sym` sidecar 魔数无效 |
+ | 9 | `SYM_ERR_VERSION_TOO_NEW` | `.sym` 版本高于当前支持 |
+ | 10 | `SYM_ERR_KEY_MISMATCH` | 主密钥校验失败 |
+ | 11 | `SYM_ERR_MODE_MISMATCH` | 指定模式与 `.sym` 记录不一致 |
+ | 12 | `SYM_ERR_METADATA` | 元数据/HMAC 校验失败 |
+ | ≥100 | `SYM_ERR_USER_RESERVED` | 预留用户自定义扩展 |
+
  ## 参与贡献
 
  1. Fork 本仓库
