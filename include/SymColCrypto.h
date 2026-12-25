@@ -57,6 +57,33 @@ SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create(
     const char* password
 );
 
+// 完整列加密配置（对应 SymphonyCrypto SymCryptoConfig，ADR-014 / plans/13 E-05）
+typedef struct {
+    const char* table;
+    const char* column;
+    int keyMode;                // 0=直接对称密钥 1=本地 PEM 2=内置 3=外部 PEM
+    const char* aesKey;         // keyMode=0 原始对称密钥（DEK_sym）
+    int aesKeyLen;
+    int mode;                   // 算法模式 0=AES-GCM 1=AES-CBC 2=SM4-GCM 3=SM4-CBC
+    int encodeType;             // 密文编码 0=Base64 1=Hex
+    int keyVersion;
+    int maxFailedAttempts;
+    int pbkdf2Iterations;
+    const char* publicKeyPEM;
+    const char* privateKeyPEM;
+    const char* storageDir;
+    const char* password;
+} SymColCryptoConfig;
+
+/**
+ * @brief 以完整配置创建列加密上下文（将 SymCryptoConfig 完整传入 SymphonyCrypto）
+ * keyMode=0 时 aesKey 会与 table/column 做域分离派生（跨上下文/跨模式解密被拒绝）
+ */
+SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create_ex(const SymColCryptoConfig* cfg);
+
+/** @brief 当前已加载的 SymphonyCrypto 适配器数量（0 表示未加载） */
+SYMPHONYSQLITE_EXPORT int sym_col_crypto_loaded(void);
+
 /**
  * @brief 销毁列加密上下文
  * @param ctx 上下文句柄（可为 NULL）

@@ -41,46 +41,51 @@ SYMPHONYSQLITE_EXPORT const char* sym_col_error_string(int err) {
     return "Unknown error";
 }
 
-// 内部：创建列加密上下文
-static SymColCrypto* col_crypto_create_internal(
-    const char* table,
-    const char* column,
-    int keyMode,
-    const char* publicKeyPEM,
-    const char* privateKeyPEM,
-    const char* storageDir,
-    const char* password
-) {
-    // 参数检查
-    if (!table || !column) return NULL;
-    (void)publicKeyPEM;
-    (void)privateKeyPEM;
-    (void)storageDir;
-    (void)password;
-    
-    // 分配上下文
+// 内部：以完整配置创建列加密上下文（将全部参数接入 SymCryptoConfig）
+static SymColCrypto* col_crypto_create_internal(const SymColCryptoConfig* cfg) {
+    if (!cfg || !cfg->table || !cfg->column) return NULL;
+    if (cfg->keyMode < 0 || cfg->keyMode > 3) return NULL;
+    if (cfg->keyMode == 0 && (!cfg->aesKey || cfg->aesKeyLen <= 0)) return NULL;
+
     SymColCrypto* ctx = (SymColCrypto*)calloc(1, sizeof(SymColCrypto));
     if (!ctx) return NULL;
-    
-    ctx->table_name = strdup(table);
-    ctx->column_name = strdup(column);
-    
-    // 创建适配器（自动查找 SymphonyCrypto.dll）
-    int rc = col_crypto_adapter_create(
-        NULL,  // 自动查找 DLL
-        table, column,
-        keyMode, NULL, NULL, NULL, NULL,  // 简化：暂不支持密钥参数传递
-        (void**)&ctx->adapter
-    );
-    
+
+    ctx->table_name = strdup(cfg->table);
+    ctx->column_name = strdup(cfg->column);
+
+    ColCryptoAdapterCfg acfg;
+    memset(&acfg, 0, sizeof(acfg));
+    acfg.table = cfg->table;
+    acfg.column = cfg->column;
+    acfg.key_mode = cfg->keyMode;
+    acfg.aesKey = cfg->aesKey;
+    acfg.aesKeyLen = cfg->aesKeyLen;
+    acfg.mode = cfg->mode;
+    acfg.encode_type = cfg->encodeType;
+    acfg.key_version = cfg->keyVersion;
+    acfg.max_failed_attempts = cfg->maxFailedAttempts;
+    acfg.pbkdf2_iterations = cfg->pbkdf2Iterations;
+    acfg.pub_pem = cfg->publicKeyPEM;
+    acfg.priv_pem = cfg->privateKeyPEM;
+    acfg.storage_dir = cfg->storageDir;
+    acfg.password = cfg->password;
+
+    int rc = col_crypto_adapter_create_cfg(NULL, &acfg, (void**)&ctx->adapter);
     if (rc != 0) {
         free(ctx->table_name);
         free(ctx->column_name);
         free(ctx);
         return NULL;
     }
-    
     return ctx;
+}
+
+SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create_ex(const SymColCryptoConfig* cfg) {
+    return col_crypto_create_internal(cfg);
+}
+
+SYMPHONYSQLITE_EXPORT int sym_col_crypto_loaded(void) {
+    return col_crypto_loaded();
 }
 
 SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create(
@@ -92,11 +97,18 @@ SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create(
     const char* storageDir,
     const char* password
 ) {
-    return col_crypto_create_internal(
-        table, column, keyMode,
-        publicKeyPEM, privateKeyPEM,
-        storageDir, password
-    );
+    SymColCryptoConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.table = table;
+    cfg.column = column;
+    cfg.keyMode = keyMode;
+    cfg.publicKeyPEM = publicKeyPEM;
+    cfg.privateKeyPEM = privateKeyPEM;
+    cfg.storageDir = storageDir;
+    cfg.password = password;
+    cfg.mode = 0;       // AES-256-GCM
+    cfg.encodeType = 0; // Base64
+    return col_crypto_create_internal(&cfg);
 }
 
 SYMPHONYSQLITE_EXPORT void sym_col_crypto_destroy(SymColCrypto* ctx) {
@@ -192,7 +204,3 @@ SYMPHONYSQLITE_EXPORT const char* sym_col_crypto_last_error(SymColCrypto* ctx) {
     }
     return col_crypto_last_error(ctx->adapter);
 }
-
-#ifdef __cplusplus
-}
-#endif

@@ -44,6 +44,7 @@ extern "C" {
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #endif
 
 // ============================================================
@@ -53,6 +54,7 @@ static const char *FILE_MAGIC_START = "SYMK";
 static const char *FILE_MAGIC_END = "SYME";
 static const int AES_KEY_SIZE = 32;
 static void setSymLastError(SymphonyDB *db, SymphonyError code, const char *msg);
+static bool resolveDataKeyBytes(SymphonyDB *db, std::vector<unsigned char> *outKey);
 // XOR 混淆/还原（对称操作，非加密）
 static void xorObfuscate(unsigned char* data, size_t len) {
     for (size_t i = 0; i < len; i++) {
@@ -525,7 +527,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_encrypted(
 
     if (!writeEncryptedKeyToFile(path, encryptedKey, encryptedLen)) {
         free(encryptedKey);
-        memset(aesKey, 0, AES_KEY_SIZE);
+        OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
         sqlite3_close(db->handle);
         delete db;
         return SYM_ERR_KEY;
@@ -533,7 +535,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_encrypted(
     free(encryptedKey);
 
     // 擦除栈上的密钥明文
-    memset(aesKey, 0, AES_KEY_SIZE);
+    OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
 
     db->keyMode = 1;
     db->storageDir = storageDir;
@@ -600,14 +602,14 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_with_pem(
 
     if (!writeEncryptedKeyToFile(path, encryptedKey, encryptedLen)) {
         free(encryptedKey);
-        memset(aesKey, 0, AES_KEY_SIZE);
+        OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
         sqlite3_close(db->handle);
         delete db;
         return SYM_ERR_KEY;
     }
     free(encryptedKey);
 
-    memset(aesKey, 0, AES_KEY_SIZE);
+    OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
 
     db->keyMode = 3;
     db->externalPrivateKeyPEM = privateKeyPEM;
@@ -649,7 +651,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_encrypted(
 
     if (!decOk || aesKeyLen != AES_KEY_SIZE) {
         if (aesKey) {
-            memset(aesKey, 0, aesKeyLen);
+            OPENSSL_cleanse(aesKey, aesKeyLen);
             free(aesKey);
         }
         return SYM_ERR_KEY;
@@ -661,7 +663,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_encrypted(
     int rc = sqlite3_open(path, &db->handle);
     if (rc != SQLITE_OK) {
         db->lastError = sqlite3_errmsg(db->handle);
-        memset(aesKey, 0, aesKeyLen);
+        OPENSSL_cleanse(aesKey, aesKeyLen);
         free(aesKey);
         delete db;
         return SYM_ERR_OPEN;
@@ -670,7 +672,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_encrypted(
     rc = sqlite3_key(db->handle, aesKey, (int) aesKeyLen);
 
     // 擦除堆上的密钥明文
-    memset(aesKey, 0, aesKeyLen);
+    OPENSSL_cleanse(aesKey, aesKeyLen);
     free(aesKey);
 
     if (rc != SQLITE_OK) {
@@ -729,7 +731,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_with_pem(
     free(encryptedKey);
 
     if (!decOk || aesKeyLen != AES_KEY_SIZE) {
-        if (aesKey) { memset(aesKey, 0, aesKeyLen); free(aesKey); }
+        if (aesKey) { OPENSSL_cleanse(aesKey, aesKeyLen); free(aesKey); }
         return SYM_ERR_KEY;
     }
 
@@ -739,13 +741,13 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_with_pem(
     int rc = sqlite3_open(path, &db->handle);
     if (rc != SQLITE_OK) {
         db->lastError = sqlite3_errmsg(db->handle);
-        memset(aesKey, 0, aesKeyLen); free(aesKey);
+        OPENSSL_cleanse(aesKey, aesKeyLen); free(aesKey);
         delete db;
         return SYM_ERR_OPEN;
     }
 
     rc = sqlite3_key(db->handle, aesKey, (int)aesKeyLen);
-    memset(aesKey, 0, aesKeyLen); free(aesKey);
+    OPENSSL_cleanse(aesKey, aesKeyLen); free(aesKey);
 
     if (rc != SQLITE_OK) {
         db->lastError = sqlite3_errmsg(db->handle);
@@ -846,7 +848,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_builtin(
 
     if (!writeEncryptedKeyToFile(path, encryptedKey, encryptedLen)) {
         free(encryptedKey);
-        memset(aesKey, 0, AES_KEY_SIZE);
+        OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
         sqlite3_close(db->handle);
         delete db;
         return SYM_ERR_KEY;
@@ -854,7 +856,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_builtin(
     free(encryptedKey);
 
     // 擦除栈上的密钥明文
-    memset(aesKey, 0, AES_KEY_SIZE);
+    OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
 
     db->keyMode = 2;
     *outDB = db;
@@ -887,7 +889,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin(
 
     if (!decOk || aesKeyLen != AES_KEY_SIZE) {
         if (aesKey) {
-            memset(aesKey, 0, aesKeyLen);
+            OPENSSL_cleanse(aesKey, aesKeyLen);
             free(aesKey);
         }
         return SYM_ERR_KEY;
@@ -899,7 +901,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin(
     int rc = sqlite3_open(path, &db->handle);
     if (rc != SQLITE_OK) {
         db->lastError = sqlite3_errmsg(db->handle);
-        memset(aesKey, 0, aesKeyLen);
+        OPENSSL_cleanse(aesKey, aesKeyLen);
         free(aesKey);
         delete db;
         return SYM_ERR_OPEN;
@@ -908,7 +910,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin(
     rc = sqlite3_key(db->handle, aesKey, (int) aesKeyLen);
 
     // 擦除堆上的密钥明文
-    memset(aesKey, 0, aesKeyLen);
+    OPENSSL_cleanse(aesKey, aesKeyLen);
     free(aesKey);
 
     if (rc != SQLITE_OK) {
@@ -965,7 +967,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin_with_key(
 
     if (!decOk || aesKeyLen != AES_KEY_SIZE) {
         if (aesKey) {
-            memset(aesKey, 0, aesKeyLen);
+            OPENSSL_cleanse(aesKey, aesKeyLen);
             free(aesKey);
         }
         return SYM_ERR_KEY;
@@ -977,7 +979,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin_with_key(
     int rc = sqlite3_open(path, &db->handle);
     if (rc != SQLITE_OK) {
         db->lastError = sqlite3_errmsg(db->handle);
-        memset(aesKey, 0, aesKeyLen);
+        OPENSSL_cleanse(aesKey, aesKeyLen);
         free(aesKey);
         delete db;
         return SYM_ERR_OPEN;
@@ -986,7 +988,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin_with_key(
     rc = sqlite3_key(db->handle, aesKey, (int) aesKeyLen);
 
     // 擦除堆上的密钥明文
-    memset(aesKey, 0, aesKeyLen);
+    OPENSSL_cleanse(aesKey, aesKeyLen);
     free(aesKey);
 
     if (rc != SQLITE_OK) {
@@ -1040,7 +1042,9 @@ static void setSymLastError(SymphonyDB *db, SymphonyError code, const char *msg)
 
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec(
     SymphonyDB *db, const char *sql) {
-    if (!db || !db->handle || !sql) return SYM_ERR_INTERNAL;
+    if (!db || !sql) return SYM_ERR_INTERNAL;
+    if (db->locked) return SYM_ERR_LOCKED;
+    if (!db->handle) return SYM_ERR_INTERNAL;
 
     sqlite3_stmt *stmt = nullptr;
     const char *tail = nullptr;
@@ -1571,9 +1575,15 @@ SYMPHONYSQLITE_EXPORT SymQueryProgress sym_query_progress(SymphonyDB *db) {
 // ============================================================
 
 static const char *SYM_SIDECAR_MAGIC = "SYMSYM01";
-static const uint16_t SYM_SIDECAR_VERSION = 1;
+static const uint16_t SYM_SIDECAR_VERSION = 1;    // v1（RSA / 明文 keyMode 0-3）
+static const uint16_t SYM_SIDECAR_VERSION_V2 = 2; // v2（主密码 keyMode=4：KDF/KEK + DEK 环）
 // 8(magic) + 2(ver) + 1(mode) + 1(keyMode) + 6(reserved) + 16(salt) + 16(keyHash) + 2(wrappedLen) + 32(hmac)
 static const size_t SYM_SIDECAR_FIXED = 84;
+// 主密码模式（key_mode=4）默认参数（ADR-014）
+static const unsigned int SYM_PASSWORD_KDF_ITERATIONS_DEFAULT = 100000;
+static const size_t SYM_PASSWORD_SALT_SIZE = 16;
+static const size_t SYM_DEK_SIZE = 32;
+static const size_t SYM_WRAP_BLOB_SIZE = 60; // 12 nonce + 16 tag + 32 密钥密文
 
 struct SymSidecar {
     uint16_t version = 0;
@@ -1610,7 +1620,7 @@ static void computeSymKeyHash(const unsigned char *salt, const unsigned char *ke
         EVP_DigestFinal_ex(ctx, digest, &digestLen) == 1 && digestLen >= 16) {
         memcpy(outHash, digest, 16);
     }
-    memset(digest, 0, sizeof(digest));
+    OPENSSL_cleanse(digest, sizeof(digest));
     EVP_MD_CTX_free(ctx);
 }
 
@@ -1677,13 +1687,14 @@ static bool writeSymSidecar(const char *dbPath, const SymEncryptConfig *config,
     size_t written = fwrite(body.data(), 1, body.size(), f);
     fflush(f);
     fclose(f);
-    memset(salt, 0, sizeof(salt));
+    OPENSSL_cleanse(salt, sizeof(salt));
     return written == body.size();
 }
 
 // 仅读取文件头模式字段，不校验密钥（用于在校验前确定 key_mode）
 static SymphonyError peekSymSidecar(const char *dbPath, const SymEncryptConfig *config,
-                                    uint8_t *outMode, uint8_t *outKeyMode) {
+                                    uint8_t *outMode, uint8_t *outKeyMode,
+                                    uint16_t *outVersion = nullptr) {
     std::string path = symSidecarPath(dbPath, config);
     FILE *f = fopen(path.c_str(), "rb");
     if (!f) return SYM_ERR_NOT_FOUND;
@@ -1693,10 +1704,11 @@ static SymphonyError peekSymSidecar(const char *dbPath, const SymEncryptConfig *
     if (got != sizeof(head)) return SYM_ERR_NOT_SYMPHONY_DB;
     if (memcmp(head, SYM_SIDECAR_MAGIC, 8) != 0) return SYM_ERR_NOT_SYMPHONY_DB;
     uint16_t version = getU16LE(head + 8);
-    if (version > SYM_SIDECAR_VERSION) return SYM_ERR_VERSION_TOO_NEW;
-    if (head[10] > SYM_MODE_HYBRID || head[11] > 3) return SYM_ERR_METADATA;
+    if (version > SYM_SIDECAR_VERSION_V2) return SYM_ERR_VERSION_TOO_NEW;
+    if (head[10] > SYM_MODE_HYBRID || head[11] > 4) return SYM_ERR_METADATA;
     *outMode = head[10];
     *outKeyMode = head[11];
+    if (outVersion) *outVersion = version;
     return SYM_OK;
 }
 
@@ -1718,7 +1730,8 @@ static SymphonyError readSymSidecar(const char *dbPath, const SymEncryptConfig *
 
     if (memcmp(buf.data(), SYM_SIDECAR_MAGIC, 8) != 0) return SYM_ERR_NOT_SYMPHONY_DB;
     uint16_t version = getU16LE(buf.data() + 8);
-    if (version > SYM_SIDECAR_VERSION) return SYM_ERR_VERSION_TOO_NEW;
+    if (version > SYM_SIDECAR_VERSION_V2) return SYM_ERR_VERSION_TOO_NEW;
+    if (version != SYM_SIDECAR_VERSION) return SYM_ERR_METADATA; // v2 由主密码模式专用解析器处理
 
     uint8_t mode = buf[10];
     uint8_t keyMode = buf[11];
@@ -1791,12 +1804,410 @@ static std::string derivePublicPemFromPrivate(const char *privatePem) {
     return pem;
 }
 
+// ============================================================
+// 主密码双层密钥架构（ADR-014，key_mode=4）
+//   PBKDF2-HMAC-SHA512(password, salt16) -> KEK(32)
+//   KEK 以 AES-256-GCM 分别包装 DEK_mc(32) 与 DEK_sym 环（彼此独立随机生成）
+//   .sym v2 布局：v1 前缀 + wrapped DEK_mc + [iterations(4) + ring_count(2) + 环条目] + HMAC(KEK)
+// ============================================================
+
+static void putU32LE(unsigned char *p, uint32_t v) {
+    p[0] = (unsigned char) (v & 0xFF);
+    p[1] = (unsigned char) ((v >> 8) & 0xFF);
+    p[2] = (unsigned char) ((v >> 16) & 0xFF);
+    p[3] = (unsigned char) ((v >> 24) & 0xFF);
+}
+
+static uint32_t getU32LE(const unsigned char *p) {
+    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) |
+           ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
+}
+
+static bool deriveKekFromPassword(const char *password, int passwordLen,
+                                  const unsigned char salt[SYM_PASSWORD_SALT_SIZE],
+                                  unsigned int iterations, unsigned char outKek[32]) {
+    if (!password || passwordLen <= 0 || !salt || !outKek || iterations == 0) return false;
+    if (PKCS5_PBKDF2_HMAC(password, passwordLen, salt, (int) SYM_PASSWORD_SALT_SIZE,
+                          (int) iterations, EVP_sha512(), 32, outKek) != 1) {
+        return false;
+    }
+    return true;
+}
+
+// 输出格式：nonce(12) || tag(16) || ciphertext
+static bool aesGcmWrap(const unsigned char kek[32], const unsigned char *plain, size_t plainLen,
+                       std::vector<unsigned char> &out) {
+    out.assign(12 + 16 + plainLen, 0);
+    if (RAND_bytes(out.data(), 12) != 1) return false;
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) return false;
+    int len = 0, flen = 0;
+    bool ok = EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
+              EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, 12, nullptr) == 1 &&
+              EVP_EncryptInit_ex(ctx, nullptr, nullptr, kek, out.data()) == 1 &&
+              EVP_EncryptUpdate(ctx, out.data() + 28, &len, plain, (int) plainLen) == 1 &&
+              EVP_EncryptFinal_ex(ctx, out.data() + 28 + len, &flen) == 1 &&
+              EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, 16, out.data() + 12) == 1;
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok) return false;
+    out.resize(28 + (size_t) len + (size_t) flen);
+    return true;
+}
+
+static bool aesGcmUnwrap(const unsigned char kek[32], const unsigned char *blob, size_t blobLen,
+                         std::vector<unsigned char> &out) {
+    if (!blob || blobLen < 28) return false;
+    size_t ctLen = blobLen - 28;
+    out.assign(ctLen, 0);
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) return false;
+    int len = 0, flen = 0;
+    bool ok = EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
+              EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, 12, nullptr) == 1 &&
+              EVP_DecryptInit_ex(ctx, nullptr, nullptr, kek, blob) == 1 &&
+              EVP_DecryptUpdate(ctx, out.data(), &len, blob + 28, (int) ctLen) == 1 &&
+              EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, 16, (void *) (blob + 12)) == 1 &&
+              EVP_DecryptFinal_ex(ctx, out.data() + len, &flen) > 0;
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok) {
+        if (!out.empty()) OPENSSL_cleanse(out.data(), out.size());
+        out.clear();
+        return false;
+    }
+    out.resize((size_t) len + (size_t) flen);
+    return true;
+}
+
+static bool atomicWriteFile(const std::string &path, const unsigned char *data, size_t len) {
+    std::string tmp = path + ".tmp";
+    FILE *f = fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    bool ok = fwrite(data, 1, len, f) == len && fflush(f) == 0;
+    fclose(f);
+    if (!ok) { std::remove(tmp.c_str()); return false; }
+#ifdef _WIN32
+    DWORD attrs = GetFileAttributesA(path.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN)) {
+        SetFileAttributesA(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+    }
+    if (!MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::remove(tmp.c_str());
+        return false;
+    }
+#else
+    if (rename(tmp.c_str(), path.c_str()) != 0) {
+        std::remove(tmp.c_str());
+        return false;
+    }
+#endif
+    return true;
+}
+
+static bool writeSymSidecarV2(const char *dbPath, const SymEncryptConfig *config,
+                              SymEncryptMode mode, const unsigned char salt[SYM_PASSWORD_SALT_SIZE],
+                              uint32_t iterations, const unsigned char kek[32],
+                              const std::vector<unsigned char> &wrappedMc,
+                              const std::vector<std::pair<int, std::vector<unsigned char>>> &ring) {
+    std::vector<unsigned char> body;
+    body.insert(body.end(), SYM_SIDECAR_MAGIC, SYM_SIDECAR_MAGIC + 8);
+    unsigned char u16[2];
+    putU16LE(u16, SYM_SIDECAR_VERSION_V2);
+    body.insert(body.end(), u16, u16 + 2);
+    body.push_back((unsigned char) mode);
+    body.push_back(4); // key_mode=4 主密码
+    body.insert(body.end(), 6, 0);
+    body.insert(body.end(), salt, salt + SYM_PASSWORD_SALT_SIZE);
+    unsigned char keyHash[16];
+    computeSymKeyHash(salt, kek, 32, keyHash);
+    body.insert(body.end(), keyHash, keyHash + 16);
+    putU16LE(u16, (uint16_t) wrappedMc.size());
+    body.insert(body.end(), u16, u16 + 2);
+    body.insert(body.end(), wrappedMc.begin(), wrappedMc.end());
+
+    unsigned char u32[4];
+    putU32LE(u32, iterations);
+    body.insert(body.end(), u32, u32 + 4);
+    putU16LE(u16, (uint16_t) ring.size());
+    body.insert(body.end(), u16, u16 + 2);
+    for (const auto &entry : ring) {
+        putU16LE(u16, (uint16_t) entry.first);
+        body.insert(body.end(), u16, u16 + 2);
+        putU16LE(u16, (uint16_t) entry.second.size());
+        body.insert(body.end(), u16, u16 + 2);
+        body.insert(body.end(), entry.second.begin(), entry.second.end());
+    }
+    unsigned char hmac[32];
+    computeSymHmac(kek, 32, body.data(), body.size(), hmac);
+    body.insert(body.end(), hmac, hmac + 32);
+
+    std::string path = symSidecarPath(dbPath, config);
+    return atomicWriteFile(path, body.data(), body.size());
+}
+
+struct SymSidecarV2 {
+    SymEncryptMode mode = SYM_MODE_WHOLE_DB;
+    unsigned char salt[SYM_PASSWORD_SALT_SIZE] = {0};
+    uint32_t iterations = 0;
+    std::vector<unsigned char> wrappedMc;
+    std::vector<std::pair<int, std::vector<unsigned char>>> wrappedRing;
+    unsigned char kek[32] = {0};
+};
+
+static SymphonyError readSymSidecarV2(const char *dbPath, const SymEncryptConfig *config,
+                                      const char *password, int passwordLen,
+                                      SymSidecarV2 *out) {
+    std::string path = symSidecarPath(dbPath, config);
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return SYM_ERR_NOT_FOUND;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size < 52 + 4 + 2 + 32) { fclose(f); return SYM_ERR_NOT_SYMPHONY_DB; }
+    std::vector<unsigned char> buf((size_t) size);
+    if (fread(buf.data(), 1, (size_t) size, f) != (size_t) size) { fclose(f); return SYM_ERR_METADATA; }
+    fclose(f);
+
+    if (memcmp(buf.data(), SYM_SIDECAR_MAGIC, 8) != 0) return SYM_ERR_NOT_SYMPHONY_DB;
+    uint16_t version = getU16LE(buf.data() + 8);
+    if (version > SYM_SIDECAR_VERSION_V2) return SYM_ERR_VERSION_TOO_NEW;
+    if (version != SYM_SIDECAR_VERSION_V2 || buf[11] != 4) return SYM_ERR_METADATA;
+    if (buf[10] > SYM_MODE_HYBRID) return SYM_ERR_METADATA;
+
+    size_t bodyEnd = (size_t) size - 32;
+    size_t pos = 18;
+    memcpy(out->salt, buf.data() + pos, 16); pos += 16;
+    const unsigned char *storedHash = buf.data() + pos; pos += 16;
+    size_t mcLen = getU16LE(buf.data() + pos); pos += 2;
+    if (mcLen != SYM_WRAP_BLOB_SIZE || pos + mcLen > bodyEnd) return SYM_ERR_METADATA;
+    out->wrappedMc.assign(buf.begin() + pos, buf.begin() + pos + mcLen); pos += mcLen;
+    if (pos + 4 + 2 > bodyEnd) return SYM_ERR_METADATA;
+    out->iterations = getU32LE(buf.data() + pos); pos += 4;
+    if (out->iterations == 0) return SYM_ERR_METADATA;
+    size_t entryCount = getU16LE(buf.data() + pos); pos += 2;
+    if (entryCount == 0 || entryCount > 1024) return SYM_ERR_METADATA;
+    out->wrappedRing.clear();
+    for (size_t i = 0; i < entryCount; i++) {
+        if (pos + 4 > bodyEnd) return SYM_ERR_METADATA;
+        int ver = (int) getU16LE(buf.data() + pos); pos += 2;
+        size_t len = getU16LE(buf.data() + pos); pos += 2;
+        if (pos + len > bodyEnd) return SYM_ERR_METADATA;
+        out->wrappedRing.push_back({ver, std::vector<unsigned char>(buf.begin() + pos, buf.begin() + pos + len)});
+        pos += len;
+    }
+    if (pos != bodyEnd) return SYM_ERR_METADATA;
+
+    if (!password || passwordLen <= 0) return SYM_ERR_KEY;
+    if (!deriveKekFromPassword(password, passwordLen, out->salt, out->iterations, out->kek)) {
+        return SYM_ERR_KEY;
+    }
+    unsigned char calcHash[16] = {0};
+    computeSymKeyHash(out->salt, out->kek, 32, calcHash);
+    if (CRYPTO_memcmp(calcHash, storedHash, 16) != 0) {
+        OPENSSL_cleanse(out->kek, sizeof(out->kek));
+        return SYM_ERR_KEY_MISMATCH;
+    }
+    unsigned char calcHmac[32] = {0};
+    computeSymHmac(out->kek, 32, buf.data(), bodyEnd, calcHmac);
+    if (CRYPTO_memcmp(calcHmac, buf.data() + bodyEnd, 32) != 0) {
+        OPENSSL_cleanse(out->kek, sizeof(out->kek));
+        return SYM_ERR_METADATA;
+    }
+    out->mode = (SymEncryptMode) buf[10];
+    return SYM_OK;
+}
+
+// 打开/重开 sqlite 句柄并验证密钥（供主密码模式与 unlock 复用）
+static SymphonyError openHandleWithKey(SymphonyDB *db, const unsigned char *key, int keyLen) {
+    if (!db || !key || keyLen <= 0) return SYM_ERR_INTERNAL;
+    sqlite3 *h = nullptr;
+    if (sqlite3_open(db->filePath.c_str(), &h) != SQLITE_OK) {
+        if (h) sqlite3_close(h);
+        return SYM_ERR_OPEN;
+    }
+    if (sqlite3_key(h, key, keyLen) != SQLITE_OK) {
+        sqlite3_close(h);
+        return SYM_ERR_KEY;
+    }
+    char *errMsg = nullptr;
+    int rc = sqlite3_exec(h, "SELECT count(*) FROM sqlite_master", nullptr, nullptr, &errMsg);
+    if (errMsg) sqlite3_free(errMsg);
+    if (rc != SQLITE_OK) {
+        sqlite3_close(h);
+        return SYM_ERR_KEY;
+    }
+    applyConnectionPragmas(h);
+    db->handle = h;
+    return SYM_OK;
+}
+
+// 用 KEK 包装内存中的 DEK_sym 环（raw ring -> wrapped ring）
+static std::vector<std::pair<int, std::vector<unsigned char>>> wrapSymRing(
+    const unsigned char kek[32],
+    const std::vector<std::pair<int, std::string>> &rawRing) {
+    std::vector<std::pair<int, std::vector<unsigned char>>> out;
+    for (const auto &kv : rawRing) {
+        std::vector<unsigned char> blob;
+        if (kv.second.size() == SYM_DEK_SIZE &&
+            aesGcmWrap(kek, (const unsigned char *) kv.second.data(), SYM_DEK_SIZE, blob)) {
+            out.push_back({kv.first, blob});
+        }
+    }
+    return out;
+}
+
+// 以当前 KEK/盐/迭代次数重写 v2 sidecar（用于改密/轮换/整库 rekey 后的状态同步）
+static bool writePasswordSidecarFromState(SymphonyDB *db, const SymEncryptConfig *config,
+                                          const unsigned char kek[32],
+                                          const unsigned char salt[SYM_PASSWORD_SALT_SIZE],
+                                          uint32_t iterations,
+                                          const std::vector<unsigned char> &wrappedMc) {
+    auto ring = wrapSymRing(kek, db->symKeyRing);
+    if (ring.size() != db->symKeyRing.size()) return false;
+    return writeSymSidecarV2(db->filePath.c_str(), config, db->encryptMode, salt, iterations,
+                             kek, wrappedMc, ring);
+}
+
+static SymphonyError createPasswordDb(const char *path, const SymEncryptConfig *config,
+                                      SymphonyDB **outDB) {
+    if (!config->master_key || config->master_key_len <= 0) return SYM_ERR_KEY;
+    unsigned char dekMc[SYM_DEK_SIZE], dekSym[SYM_DEK_SIZE], salt[SYM_PASSWORD_SALT_SIZE];
+    if (RAND_bytes(dekMc, sizeof(dekMc)) != 1 || RAND_bytes(dekSym, sizeof(dekSym)) != 1 ||
+        RAND_bytes(salt, sizeof(salt)) != 1) {
+        return SYM_ERR_KEY;
+    }
+    uint32_t iterations = (config->kdf_iterations > 0)
+                              ? (uint32_t) config->kdf_iterations
+                              : SYM_PASSWORD_KDF_ITERATIONS_DEFAULT;
+    unsigned char kek[32] = {0};
+    if (!deriveKekFromPassword(config->master_key, config->master_key_len, salt, iterations, kek)) {
+        OPENSSL_cleanse(dekMc, sizeof(dekMc));
+        OPENSSL_cleanse(dekSym, sizeof(dekSym));
+        return SYM_ERR_KEY;
+    }
+    SymphonyDB *db = nullptr;
+    SymphonyError err = sym_db_open(path, (const char *) dekMc, (int) SYM_DEK_SIZE, &db);
+    if (err != SYM_OK || !db) {
+        OPENSSL_cleanse(dekMc, sizeof(dekMc));
+        OPENSSL_cleanse(dekSym, sizeof(dekSym));
+        OPENSSL_cleanse(kek, sizeof(kek));
+        return err;
+    }
+    if (config->mode != SYM_MODE_WHOLE_DB) {
+        err = ensureEncMetaTable(db);
+        if (err != SYM_OK) {
+            sym_db_close(db);
+            OPENSSL_cleanse(dekMc, sizeof(dekMc));
+            OPENSSL_cleanse(dekSym, sizeof(dekSym));
+            OPENSSL_cleanse(kek, sizeof(kek));
+            return err;
+        }
+    }
+    std::vector<unsigned char> wrappedMc, wrappedSym;
+    bool wrapOk = aesGcmWrap(kek, dekMc, SYM_DEK_SIZE, wrappedMc) &&
+                  aesGcmWrap(kek, dekSym, SYM_DEK_SIZE, wrappedSym);
+    bool writeOk = wrapOk &&
+                   writeSymSidecarV2(path, config, config->mode, salt, iterations, kek,
+                                     wrappedMc, {{1, wrappedSym}});
+    if (!writeOk) {
+        sym_db_close(db);
+        OPENSSL_cleanse(dekMc, sizeof(dekMc));
+        OPENSSL_cleanse(dekSym, sizeof(dekSym));
+        OPENSSL_cleanse(kek, sizeof(kek));
+        return SYM_ERR_METADATA;
+    }
+    db->keyMode = 4;
+    db->aesKeyPlain.assign((const char *) dekMc, SYM_DEK_SIZE);
+    db->symDek.assign((const char *) dekSym, SYM_DEK_SIZE);
+    db->kek.assign((const char *) kek, 32);
+    db->kdfSalt.assign((const char *) salt, SYM_PASSWORD_SALT_SIZE);
+    db->kdfIterations = iterations;
+    db->symKeyVersion = 1;
+    db->symKeyRing.clear();
+    db->symKeyRing.push_back({1, db->symDek});
+    db->encryptMode = config->mode;
+    OPENSSL_cleanse(dekMc, sizeof(dekMc));
+    OPENSSL_cleanse(dekSym, sizeof(dekSym));
+    OPENSSL_cleanse(kek, sizeof(kek));
+    *outDB = db;
+    return SYM_OK;
+}
+
+static SymphonyError openPasswordDb(const char *path, const SymEncryptConfig *config,
+                                    SymphonyDB **outDB) {
+    if (!config->master_key || config->master_key_len <= 0) return SYM_ERR_KEY;
+    SymSidecarV2 sc;
+    SymphonyError err = readSymSidecarV2(path, config, config->master_key,
+                                         config->master_key_len, &sc);
+    if (err != SYM_OK) return err;
+    if (config->mode != 0 && config->mode != sc.mode) {
+        OPENSSL_cleanse(sc.kek, sizeof(sc.kek));
+        return SYM_ERR_MODE_MISMATCH;
+    }
+    std::vector<unsigned char> dekMc, firstSym;
+    bool unwrapOk = aesGcmUnwrap(sc.kek, sc.wrappedMc.data(), sc.wrappedMc.size(), dekMc) &&
+                    dekMc.size() == SYM_DEK_SIZE;
+    std::vector<std::pair<int, std::string>> ring;
+    if (unwrapOk) {
+        for (const auto &entry : sc.wrappedRing) {
+            std::vector<unsigned char> raw;
+            if (!aesGcmUnwrap(sc.kek, entry.second.data(), entry.second.size(), raw) ||
+                raw.size() != SYM_DEK_SIZE) {
+                unwrapOk = false;
+                break;
+            }
+            ring.push_back({entry.first, std::string((const char *) raw.data(), raw.size())});
+            OPENSSL_cleanse(raw.data(), raw.size());
+        }
+    }
+    if (unwrapOk && ring.empty()) unwrapOk = false;
+    if (!unwrapOk) {
+        OPENSSL_cleanse(sc.kek, sizeof(sc.kek));
+        if (!dekMc.empty()) OPENSSL_cleanse(dekMc.data(), dekMc.size());
+        return SYM_ERR_KEY_MISMATCH;
+    }
+    SymphonyDB *tmp = nullptr;
+    err = sym_db_open(path, (const char *) dekMc.data(), (int) dekMc.size(), &tmp);
+    if (err != SYM_OK || !tmp) {
+        OPENSSL_cleanse(sc.kek, sizeof(sc.kek));
+        OPENSSL_cleanse(dekMc.data(), dekMc.size());
+        for (auto &kv : ring) OPENSSL_cleanse(&kv.second[0], kv.second.size());
+        return err;
+    }
+    tmp->keyMode = 4;
+    tmp->aesKeyPlain.assign((const char *) dekMc.data(), dekMc.size());
+    tmp->kek.assign((const char *) sc.kek, 32);
+    tmp->kdfSalt.assign((const char *) sc.salt, SYM_PASSWORD_SALT_SIZE);
+    tmp->kdfIterations = sc.iterations;
+    tmp->symKeyRing = ring;
+    int currentVersion = 0;
+    for (const auto &kv : ring) if (kv.first > currentVersion) currentVersion = kv.first;
+    tmp->symKeyVersion = currentVersion;
+    for (const auto &kv : ring) {
+        if (kv.first == currentVersion) tmp->symDek = kv.second;
+    }
+    tmp->encryptMode = sc.mode;
+    if (sc.mode != SYM_MODE_WHOLE_DB) {
+        err = ensureEncMetaTable(tmp);
+        if (err != SYM_OK) {
+            sym_db_close(tmp);
+            OPENSSL_cleanse(sc.kek, sizeof(sc.kek));
+            OPENSSL_cleanse(dekMc.data(), dekMc.size());
+            return err;
+        }
+    }
+    OPENSSL_cleanse(sc.kek, sizeof(sc.kek));
+    OPENSSL_cleanse(dekMc.data(), dekMc.size());
+    *outDB = tmp;
+    return SYM_OK;
+}
+
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_ex(
     const char *path, const SymEncryptConfig *config, int key_mode, SymphonyDB **outDB) {
-    if (!path || !outDB || key_mode < 0 || key_mode > 3) return SYM_ERR_INTERNAL;
+    if (!path || !outDB || key_mode < 0 || key_mode > 4) return SYM_ERR_INTERNAL;
     SymEncryptConfig defaultCfg = {};
     if (!config) config = &defaultCfg;
     if (config->mode < SYM_MODE_WHOLE_DB || config->mode > SYM_MODE_HYBRID) return SYM_ERR_METADATA;
+    if (key_mode == 4) return createPasswordDb(path, config, outDB);
 
     SymphonyDB *db = nullptr;
     SymphonyError err = SYM_ERR_INTERNAL;
@@ -1843,7 +2254,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_ex(
         sym_db_close(db);
         return SYM_ERR_METADATA;
     }
-    memset(masterKey.data(), 0, masterKey.size());
+    OPENSSL_cleanse(masterKey.data(), masterKey.size());
     db->encryptMode = config->mode;
     *outDB = db;
     return SYM_OK;
@@ -1879,16 +2290,22 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_ex(
     }
 
     uint8_t fileMode = 0, fileKeyMode = 0;
-    SymphonyError err = peekSymSidecar(path, config, &fileMode, &fileKeyMode);
+    uint16_t fileVersion = 0;
+    SymphonyError err = peekSymSidecar(path, config, &fileMode, &fileKeyMode, &fileVersion);
     if (err != SYM_OK) return err;
     if (config->mode != 0 && config->mode != (SymEncryptMode)fileMode) {
         return SYM_ERR_MODE_MISMATCH;
+    }
+    // v2 sidecar 仅用于主密码模式（key_mode=4）
+    if (fileVersion == SYM_SIDECAR_VERSION_V2 || fileKeyMode == 4) {
+        if (fileVersion != SYM_SIDECAR_VERSION_V2 || fileKeyMode != 4) return SYM_ERR_METADATA;
+        return openPasswordDb(path, config, outDB);
     }
 
     std::vector<unsigned char> masterKey = resolveSymMasterKey(config, fileKeyMode);
     SymSidecar sidecarInfo;
     err = readSymSidecar(path, config, masterKey, &sidecarInfo);
-    memset(masterKey.data(), 0, masterKey.size());
+    OPENSSL_cleanse(masterKey.data(), masterKey.size());
     if (err != SYM_OK) return err;
 
     SymphonyDB *db = nullptr;
@@ -2010,6 +2427,236 @@ SYMPHONYSQLITE_EXPORT void sym_free_encrypted_columns(SymEncryptedColumnInfo *co
         free(columns[i].created_at);
     }
     free(columns);
+}
+
+// ============================================================
+// 密钥生命周期机制（ADR-014）：改密 / 轮换 / 锁定解锁 / 内存与比较辅助
+// ============================================================
+
+static void wipeString(std::string &s) {
+    if (!s.empty()) OPENSSL_cleanse(&s[0], s.size());
+    s.clear();
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_change_password(
+    SymphonyDB *db, const char *newPassword, int newPasswordLen) {
+    if (!db || !newPassword || newPasswordLen <= 0) return SYM_ERR_INTERNAL;
+    if (db->locked || !db->handle) return SYM_ERR_LOCKED;
+    if (db->keyMode != 4) return SYM_ERR_INTERNAL;
+    if (db->aesKeyPlain.size() != SYM_DEK_SIZE || db->symKeyRing.empty()) return SYM_ERR_KEY;
+
+    unsigned char salt[SYM_PASSWORD_SALT_SIZE];
+    if (RAND_bytes(salt, sizeof(salt)) != 1) return SYM_ERR_KEY;
+    uint32_t iterations = db->kdfIterations ? db->kdfIterations
+                                            : SYM_PASSWORD_KDF_ITERATIONS_DEFAULT;
+    unsigned char newKek[32] = {0};
+    if (!deriveKekFromPassword(newPassword, newPasswordLen, salt, iterations, newKek)) {
+        OPENSSL_cleanse(salt, sizeof(salt));
+        return SYM_ERR_KEY;
+    }
+
+    std::vector<unsigned char> wrappedMc;
+    bool wrapOk = aesGcmWrap(newKek, (const unsigned char *) db->aesKeyPlain.data(),
+                             SYM_DEK_SIZE, wrappedMc);
+    auto ring = wrapSymRing(newKek, db->symKeyRing);
+    bool ok = wrapOk && ring.size() == db->symKeyRing.size() &&
+              writeSymSidecarV2(db->filePath.c_str(), nullptr, db->encryptMode, salt, iterations,
+                                newKek, wrappedMc, ring);
+    if (!ok) {
+        OPENSSL_cleanse(newKek, sizeof(newKek));
+        OPENSSL_cleanse(salt, sizeof(salt));
+        return SYM_ERR_METADATA;
+    }
+    wipeString(db->kek);
+    db->kek.assign((const char *) newKek, 32);
+    db->kdfSalt.assign((const char *) salt, SYM_PASSWORD_SALT_SIZE);
+    db->kdfIterations = iterations;
+    OPENSSL_cleanse(newKek, sizeof(newKek));
+    OPENSSL_cleanse(salt, sizeof(salt));
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_lock(SymphonyDB *db) {
+    if (!db) return SYM_ERR_INTERNAL;
+    if (db->locked) return SYM_OK;
+    if (db->reader) {
+        if (db->reader->handle) {
+            sqlite3_close_v2(db->reader->handle);
+            db->reader->handle = nullptr;
+        }
+        db->reader.reset();
+    }
+    if (db->handle) {
+        sqlite3_close(db->handle);
+        db->handle = nullptr;
+    }
+    wipeString(db->aesKeyPlain);
+    wipeString(db->symDek);
+    wipeString(db->kek);
+    for (auto &kv : db->symKeyRing) wipeString(kv.second);
+    db->symKeyRing.clear();
+    db->symKeyVersion = 0;
+    db->locked = true;
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_unlock(
+    SymphonyDB *db, const char *password, int passwordLen) {
+    if (!db) return SYM_ERR_INTERNAL;
+    if (!db->locked) return SYM_OK;
+
+    if (db->keyMode == 4) {
+        if (!password || passwordLen <= 0) return SYM_ERR_KEY;
+        SymSidecarV2 sc;
+        SymphonyError err = readSymSidecarV2(db->filePath.c_str(), nullptr,
+                                             password, passwordLen, &sc);
+        if (err != SYM_OK) return err;
+        std::vector<unsigned char> dekMc, raw;
+        bool ok = aesGcmUnwrap(sc.kek, sc.wrappedMc.data(), sc.wrappedMc.size(), dekMc) &&
+                  dekMc.size() == SYM_DEK_SIZE;
+        std::vector<std::pair<int, std::string>> ring;
+        if (ok) {
+            for (const auto &entry : sc.wrappedRing) {
+                raw.clear();
+                if (!aesGcmUnwrap(sc.kek, entry.second.data(), entry.second.size(), raw) ||
+                    raw.size() != SYM_DEK_SIZE) {
+                    ok = false;
+                    break;
+                }
+                ring.push_back({entry.first, std::string((const char *) raw.data(), raw.size())});
+                OPENSSL_cleanse(raw.data(), raw.size());
+            }
+        }
+        if (!ok || ring.empty()) {
+            OPENSSL_cleanse(sc.kek, sizeof(sc.kek));
+            if (!dekMc.empty()) OPENSSL_cleanse(dekMc.data(), dekMc.size());
+            return SYM_ERR_KEY_MISMATCH;
+        }
+        err = openHandleWithKey(db, dekMc.data(), (int) dekMc.size());
+        if (err != SYM_OK) {
+            OPENSSL_cleanse(sc.kek, sizeof(sc.kek));
+            OPENSSL_cleanse(dekMc.data(), dekMc.size());
+            return err;
+        }
+        db->aesKeyPlain.assign((const char *) dekMc.data(), dekMc.size());
+        db->kek.assign((const char *) sc.kek, 32);
+        db->kdfSalt.assign((const char *) sc.salt, SYM_PASSWORD_SALT_SIZE);
+        db->kdfIterations = sc.iterations;
+        db->symKeyRing = ring;
+        int cur = 0;
+        for (const auto &kv : ring) if (kv.first > cur) cur = kv.first;
+        db->symKeyVersion = cur;
+        for (const auto &kv : ring) if (kv.first == cur) db->symDek = kv.second;
+        db->encryptMode = sc.mode;
+        OPENSSL_cleanse(sc.kek, sizeof(sc.kek));
+        OPENSSL_cleanse(dekMc.data(), dekMc.size());
+        db->locked = false;
+        return SYM_OK;
+    }
+
+    if (db->keyMode == 0) {
+        if (!password || passwordLen <= 0) return SYM_ERR_KEY;
+        SymphonyError err = openHandleWithKey(db, (const unsigned char *) password, passwordLen);
+        if (err != SYM_OK) return err;
+        db->aesKeyPlain.assign(password, passwordLen);
+        db->locked = false;
+        return SYM_OK;
+    }
+
+    // keyMode 1/2/3：私钥来源保留在 db 中，重新解析 .key
+    std::vector<unsigned char> dataKey;
+    if (!resolveDataKeyBytes(db, &dataKey)) return SYM_ERR_KEY;
+    SymphonyError err = openHandleWithKey(db, dataKey.data(), (int) dataKey.size());
+    OPENSSL_cleanse(dataKey.data(), dataKey.size());
+    if (err != SYM_OK) return err;
+    db->locked = false;
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT int sym_db_is_locked(SymphonyDB *db) {
+    return db ? (db->locked ? 1 : 0) : 1;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_rotate_sym_key(
+    SymphonyDB *db, int *outNewVersion) {
+    if (!db || !outNewVersion) return SYM_ERR_INTERNAL;
+    if (db->locked || !db->handle) return SYM_ERR_LOCKED;
+    if (db->keyMode != 4 || db->kek.size() != 32 || db->symKeyRing.empty()) {
+        return SYM_ERR_INTERNAL;
+    }
+
+    unsigned char newSym[SYM_DEK_SIZE];
+    if (RAND_bytes(newSym, sizeof(newSym)) != 1) return SYM_ERR_KEY;
+    int newVersion = 1;
+    for (const auto &kv : db->symKeyRing) {
+        if (kv.first >= newVersion) newVersion = kv.first + 1;
+    }
+    db->symKeyRing.push_back({newVersion, std::string((const char *) newSym, SYM_DEK_SIZE)});
+
+    std::vector<unsigned char> wrappedMc;
+    bool wrapOk = aesGcmWrap((const unsigned char *) db->kek.data(),
+                             (const unsigned char *) db->aesKeyPlain.data(), SYM_DEK_SIZE, wrappedMc);
+    unsigned char salt[SYM_PASSWORD_SALT_SIZE] = {0};
+    if (db->kdfSalt.size() >= SYM_PASSWORD_SALT_SIZE) {
+        memcpy(salt, db->kdfSalt.data(), SYM_PASSWORD_SALT_SIZE);
+    }
+    bool ok = wrapOk &&
+              writePasswordSidecarFromState(db, nullptr, (const unsigned char *) db->kek.data(),
+                                            salt, db->kdfIterations, wrappedMc);
+    if (!ok) {
+        if (!db->symKeyRing.empty()) {
+            wipeString(db->symKeyRing.back().second);
+            db->symKeyRing.pop_back();
+        }
+        OPENSSL_cleanse(newSym, sizeof(newSym));
+        return SYM_ERR_METADATA;
+    }
+    wipeString(db->symDek);
+    db->symDek.assign((const char *) newSym, SYM_DEK_SIZE);
+    db->symKeyVersion = newVersion;
+    *outNewVersion = newVersion;
+    OPENSSL_cleanse(newSym, sizeof(newSym));
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT int sym_db_get_sym_key(
+    SymphonyDB *db, int version, unsigned char *outKey, int outCap) {
+    if (!db || !outKey || outCap < (int) SYM_DEK_SIZE || db->locked) return -1;
+    for (const auto &kv : db->symKeyRing) {
+        if (kv.first == version && kv.second.size() == SYM_DEK_SIZE) {
+            memcpy(outKey, kv.second.data(), SYM_DEK_SIZE);
+            return (int) SYM_DEK_SIZE;
+        }
+    }
+    return -1;
+}
+
+SYMPHONYSQLITE_EXPORT int sym_db_current_sym_key_version(SymphonyDB *db) {
+    return db ? db->symKeyVersion : -1;
+}
+
+SYMPHONYSQLITE_EXPORT int sym_lock_memory(void *addr, size_t len) {
+    if (!addr || len == 0) return -1;
+#ifdef _WIN32
+    return VirtualLock(addr, len) ? 0 : -1;
+#else
+    return mlock(addr, len) == 0 ? 0 : -1;
+#endif
+}
+
+SYMPHONYSQLITE_EXPORT int sym_unlock_memory(void *addr, size_t len) {
+    if (!addr || len == 0) return -1;
+#ifdef _WIN32
+    return VirtualUnlock(addr, len) ? 0 : -1;
+#else
+    return munlock(addr, len) == 0 ? 0 : -1;
+#endif
+}
+
+SYMPHONYSQLITE_EXPORT int sym_secure_memcmp(const void *a, const void *b, size_t len) {
+    if (!a || !b) return (a == b) ? 0 : 1;
+    if (len == 0) return 0;
+    return CRYPTO_memcmp(a, b, len);
 }
 
 // ============================================================
@@ -2224,7 +2871,7 @@ bool openReaderConnection(SymphonyDB *db) {
     unsigned char aesKey[32];
     bool gotKey = false;
 
-    if (db->keyMode == 0) {
+    if (db->keyMode == 0 || db->keyMode == 4) {
         if (db->aesKeyPlain.size() >= 32) {
             memcpy(aesKey, db->aesKeyPlain.data(), 32);
             gotKey = true;
@@ -2289,7 +2936,7 @@ bool openReaderConnection(SymphonyDB *db) {
     }
 
     rc = sqlite3_key(db->reader->handle, aesKey, 32);
-    memset(aesKey, 0, 32);
+    OPENSSL_cleanse(aesKey, 32);
 
     if (rc != SQLITE_OK) {
         sqlite3_close(db->reader->handle);
@@ -2311,11 +2958,11 @@ bool openReaderConnection(SymphonyDB *db) {
 // 密钥生命周期辅助：rekey/backup 与 .key/.sym sidecar 一致性
 // ============================================================
 
-// 解析当前库的 AES 数据密钥原始字节（keyMode 0 取内存，1/2/3 从 .key 解包）
+// 解析当前库的 AES 数据密钥原始字节（keyMode 0/4 取内存，1/2/3 从 .key 解包）
 static bool resolveDataKeyBytes(SymphonyDB *db, std::vector<unsigned char> *outKey) {
     if (!db || !outKey) return false;
     outKey->clear();
-    if (db->keyMode == 0) {
+    if (db->keyMode == 0 || db->keyMode == 4) {
         if (db->aesKeyPlain.empty()) return false;
         outKey->assign(db->aesKeyPlain.begin(), db->aesKeyPlain.end());
         return true;
@@ -2337,11 +2984,11 @@ static bool resolveDataKeyBytes(SymphonyDB *db, std::vector<unsigned char> *outK
     free(encryptedKey);
     if (ok && plainKey && plainLen > 0) {
         outKey->assign(plainKey, plainKey + plainLen);
-        memset(plainKey, 0, plainLen);
+        OPENSSL_cleanse(plainKey, plainLen);
         free(plainKey);
         return true;
     }
-    if (plainKey) { memset(plainKey, 0, plainLen); free(plainKey); }
+    if (plainKey) { OPENSSL_cleanse(plainKey, plainLen); free(plainKey); }
     return false;
 }
 
@@ -2373,6 +3020,28 @@ static bool copySidecarFile(const std::string &srcPath, const std::string &dstPa
 // rekey 成功后同步持久化密钥状态：.key 重新包装、.sym 刷新、内存明文更新
 static bool syncKeyStateAfterRekey(SymphonyDB *db, const char *newAesKey, int keyLen) {
     std::vector<unsigned char> wrapped;
+
+    if (db->keyMode == 4) {
+        // 主密码模式：用当前 KEK 重新包装新 DEK_mc 并重写 v2 sidecar（DEK_sym 环不动）
+        if (keyLen != (int) SYM_DEK_SIZE || db->kek.size() != 32 ||
+            db->kdfSalt.size() != SYM_PASSWORD_SALT_SIZE) {
+            return false;
+        }
+        std::vector<unsigned char> wrappedMc;
+        if (!aesGcmWrap((const unsigned char *) db->kek.data(),
+                        (const unsigned char *) newAesKey, SYM_DEK_SIZE, wrappedMc)) {
+            return false;
+        }
+        unsigned char salt[SYM_PASSWORD_SALT_SIZE];
+        memcpy(salt, db->kdfSalt.data(), SYM_PASSWORD_SALT_SIZE);
+        if (!writePasswordSidecarFromState(db, nullptr, (const unsigned char *) db->kek.data(),
+                                           salt, db->kdfIterations, wrappedMc)) {
+            return false;
+        }
+        wipeString(db->aesKeyPlain);
+        db->aesKeyPlain.assign(newAesKey, keyLen);
+        return true;
+    }
 
     if (db->keyMode == 0) {
         // 主密钥即 AES 密钥：更新内存明文（Reader/备份依赖）
@@ -2415,7 +3084,7 @@ static bool syncKeyStateAfterRekey(SymphonyDB *db, const char *newAesKey, int ke
         if (masterKey.empty()) return false;
         bool ok = writeSymSidecar(db->filePath.c_str(), &cfg, db->keyMode,
                                   masterKey, wrapped.data(), wrapped.size());
-        memset(masterKey.data(), 0, masterKey.size());
+        OPENSSL_cleanse(masterKey.data(), masterKey.size());
         if (!ok) return false;
     }
     return true;
@@ -2532,6 +3201,6 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_backup(
         return SYM_ERR_METADATA;
     }
 
-    memset(dataKey.data(), 0, dataKey.size());
+    OPENSSL_cleanse(dataKey.data(), dataKey.size());
     return SYM_OK;
 }

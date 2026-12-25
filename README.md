@@ -16,6 +16,8 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
   - 整库加密：AES-256-CBC 页级透明加密（sqlite3mc 引擎），RSA-4096(OAEP-SHA256) 封装 AES 数据密钥
   - 列级加密：AES-256-GCM + HMAC-SHA256，运行时动态加载 SymphonyCrypto.dll（要求 ≥ 2.0.0），编译期零静态依赖
 - **四种密钥模式（keyMode 0-3）**：明文密钥 / 本地 PEM / 内置密钥对 / 外部 PEM
+- **主密码双层密钥架构（keyMode=4，ADR-014）**：PBKDF2-HMAC-SHA512(password, salt16) → KEK，独立随机生成 DEK_mc（整库）与 DEK_sym（列级），AES-256-GCM 包装、分离存储于 `.sym` v2；改密仅重包装 DEK（WRAP_ONLY，数据页不动）；支持 DEK_sym 版本轮换（FULL_ROTATE）
+- **锁定/解锁机制 API**：`sym_db_lock()` / `sym_db_unlock()`（清零内存 KEK/DEK 并关闭连接，无内置计时器，调用时机由上层决定）、`sym_secure_memcmp()`、`sym_lock_memory()`
 - **加密模式自描述（ADR-013）**：`.sym` sidecar + `_sym_enc_meta` 系统表；整库 / 列级 / 表级 / 混合四种加密模式，打开时自动识别，旧库零迁移
 - **安全加固** — 密钥内存清零、XOR 混淆/还原（对称操作，非加密）、路径遍历拦截、错误信息脱敏
 - **SQL 注入防护** — 类型化参数绑定（TEXT/INT64/DOUBLE/BLOB/NULL）、单语句门禁（禁堆叠查询）、LIKE 通配符转义
@@ -25,8 +27,8 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - **SIMD 加速** — SSE4.2 / AVX2（与 CMake 开关对齐）
 - **mmap 内存映射 I/O** — 可配置
 - **数据库管理** — 在线备份、密钥更换
-- **纯 C ABI** — 64 个导出函数，任何语言可调用
-- **24 项 CTest 全绿** — 22 组独立测试可执行 + 汇总入口 + 9 项列加密测试
+- **纯 C ABI** — 76 个导出函数，任何语言可调用
+- **25 项 CTest 全绿** — 23 组独立测试可执行 + 汇总入口 + 9 项列加密测试
 
 ### 性能
 
@@ -98,6 +100,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 | 1       | `sym_db_create/open_encrypted`     | 随机生成，RSA 公钥加密后存 `<db>.key` 文件  | `storageDir/private.pem`             |
 | 2       | `sym_db_create/open_builtin`       | 同上                                        | 编译进库（XOR 混淆 blob）或外部 PEM   |
 | 3       | `sym_db_create/open_with_pem`      | 同上                                        | 调用方外部传入 PEM                    |
+| 4       | `sym_db_create_ex/open_ex`（key_mode=4） | PBKDF2-HMAC-SHA512 主密码 → KEK 包装 DEK_mc/DEK_sym（`.sym` v2） | 无（KEK 在内存，`sym_db_lock` 清零） |
 
 ### 加密模式（ADR-013，`SymEncryptMode`）
 
@@ -266,6 +269,7 @@ sym_db_create_builtin("mydata.db", &db);
 | -------------------- | -------------------------------------------------------------------------------------------------------- |
 | 生命周期             | `sym_db_open` `sym_db_close` `sym_db_create_encrypted` `sym_db_open_encrypted` `sym_db_create_builtin` `sym_db_open_builtin` `sym_db_open_builtin_with_key` `sym_db_create_with_pem` `sym_db_open_with_pem` |
 | 加密模式自描述       | `sym_db_create_ex` `sym_db_open_ex` `sym_db_get_encrypt_mode` `sym_db_set_encrypted_column` `sym_db_list_encrypted_columns` `sym_free_encrypted_columns` |
+| 密钥生命周期机制     | `sym_db_change_password` `sym_db_lock` `sym_db_unlock` `sym_db_is_locked` `sym_db_rotate_sym_key` `sym_db_get_sym_key` `sym_db_current_sym_key_version` `sym_lock_memory` `sym_unlock_memory` `sym_secure_memcmp` |
 | SQL 执行             | `sym_db_exec` `sym_db_exec_params` `sym_db_bind_params`                                                  |
 | 注入防护与错误控制   | `sym_sql_escape_like` `sym_db_set_error_detail` `sym_db_last_error_code` `sym_db_last_error`           |
 | 查询                 | `sym_db_query` `sym_db_query_params` `sym_async_query` `sym_async_query_batch` `sym_query_progress` `sym_query_row_count` `sym_query_col_count` `sym_query_get` `sym_query_col_name` `sym_query_free` |
@@ -275,7 +279,7 @@ sym_db_create_builtin("mydata.db", &db);
 | Schema               | `sym_db_set_schema` `sym_db_get_schema_version`                                                         |
 | 数据库管理           | `sym_db_rekey` `sym_db_backup`                                                                          |
 | mmap / SIMD / 版本   | `sym_db_set_mmap_size` `sym_db_get_mmap_size` `sym_has_simd` `sym_version`                              |
-| 列级加密             | `sym_col_crypto_create` `sym_col_crypto_destroy` `sym_col_encrypt` `sym_col_decrypt` `sym_col_hmac` `sym_col_crypto_free_string` `sym_col_crypto_last_error` `sym_col_key_generate` `sym_col_key_rotate` `sym_col_key_free` `sym_col_error_string` |
+| 列级加密             | `sym_col_crypto_create` `sym_col_crypto_create_ex` `sym_col_crypto_destroy` `sym_col_crypto_loaded` `sym_col_encrypt` `sym_col_decrypt` `sym_col_hmac` `sym_col_crypto_free_string` `sym_col_crypto_last_error` `sym_col_key_generate` `sym_col_key_rotate` `sym_col_key_free` `sym_col_error_string` |
 
 ---
 
@@ -299,6 +303,7 @@ sym_db_create_builtin("mydata.db", &db);
 | 10     | `SYM_ERR_KEY_MISMATCH`                                       | 主密钥校验失败              |
 | 11     | `SYM_ERR_MODE_MISMATCH`                                      | 指定模式与 `.sym` 记录不一致 |
 | 12     | `SYM_ERR_METADATA`                                           | 元数据/HMAC 校验失败        |
+| 13     | `SYM_ERR_LOCKED`                                             | 数据库已锁定（密钥已清零）  |
 | >=100  | `SYM_ERR_USER_RESERVED`                                      | 预留用户自定义扩展          |
 
 ---
@@ -332,7 +337,7 @@ sym_db_create_builtin("mydata.db", &db);
 
 ## 测试与 CI
 
-- **测试**：22 个独立测试可执行（`test_01` ~ `test_22`）+ 汇总入口 `SymphonySQLiteTests` + 9 项列加密测试，`ctest -C Debug -j4` 共 24 项全部通过（60 断言）
+- **测试**：23 个独立测试可执行（`test_01` ~ `test_23`）+ 汇总入口 `SymphonySQLiteTests` + 9 项列加密测试，`ctest -C Debug -j4` 共 25 项全部通过（70 断言）
 - **并行隔离**：每个独立测试通过 `SYMPHONY_TEST_DIR` 使用专属输出目录，支持 `ctest -j4` 无冲突并行
 - **CI**（`.github/workflows/ci.yml`）：
   - Linux / GCC、Windows / MinGW64 与 Windows / MSVC 2022 构建并行测试（`ctest -j4`）

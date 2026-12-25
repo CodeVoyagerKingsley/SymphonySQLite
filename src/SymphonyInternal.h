@@ -6,6 +6,8 @@
 #define SYMPHONYSQLITE_INTERNAL_H
 
 #include <string>
+#include <vector>
+#include <utility>
 #include <mutex>
 #include <atomic>
 #include <thread>
@@ -49,6 +51,14 @@ struct SymphonyDB {
     std::string storageDir;
     std::string aesKeyPlain;
     std::string externalPrivateKeyPEM;
+    // key_mode=4 主密码模式：KEK 与 DEK_sym 原始字节（锁定/销毁时必须清零）
+    std::string kek;
+    std::string symDek;
+    std::string kdfSalt;
+    unsigned int kdfIterations = 0;
+    int symKeyVersion = 0;
+    std::vector<std::pair<int, std::string>> symKeyRing; // version -> raw DEK_sym
+    bool locked = false;
     SymphonyDB() : handle(nullptr), asyncQueue(nullptr), bufferPool(nullptr),
                    reader(nullptr), keyMode(-1), encryptMode(SYM_MODE_WHOLE_DB) {}
 };

@@ -35,6 +35,7 @@ typedef enum {
     SYM_ERR_KEY_MISMATCH = 10, /**< 主密钥校验失败 */
     SYM_ERR_MODE_MISMATCH = 11, /**< 指定模式与 .sym 记录不一致 */
     SYM_ERR_METADATA = 12, /**< 加密模式/列元数据读写失败 */
+    SYM_ERR_LOCKED = 13, /**< 数据库处于锁定状态（密钥已从内存清除） */
     SYM_ERR_USER_RESERVED = 100 /**< >=100 预留给用户自定义扩展 */
 } SymphonyError;
 
@@ -380,6 +381,7 @@ typedef struct {
     const char *storage_dir;   /**< key_mode=1 本地 RSA 私钥目录 */
     const char *private_key_pem; /**< key_mode=3 外部 PEM 私钥 */
     const char *sym_path;      /**< 可选 .sym 路径；NULL 则使用 <db_path>.sym */
+    int kdf_iterations;        /**< key_mode=4 主密码 KDF PBKDF2 迭代次数；0 使用默认 100000 */
 } SymEncryptConfig;
 
 typedef struct {
@@ -430,6 +432,60 @@ SYMPHONYSQLITE_EXPORT void sym_free_encrypted_columns(
     SymEncryptedColumnInfo *columns,
     size_t count
 );
+
+// ============================================================
+// 密钥生命周期机制（ADR-014 / plans/13：机制与策略分离）
+//   - key_mode=4 主密码模式：PBKDF2-HMAC-SHA512(password,salt)->KEK 包装 DEK_mc/DEK_sym
+//   - WRAP_ONLY 改密：仅重新包装 DEK，不重加密数据页（sym_db_change_password）
+//   - FULL_ROTATE：生成新版本 DEK_sym（sym_db_rotate_sym_key）
+//   - 锁定/解锁：sym_db_lock / sym_db_unlock（无内置计时器，何时调用由上层决定）
+// ============================================================
+
+/** 仅重新包装两把 DEK 修改主密码（WRAP_ONLY，数据页不动）；仅 key_mode=4 支持 */
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_change_password(
+    SymphonyDB *db,
+    const char *newPassword,
+    int newPasswordLen
+);
+
+/** 安全锁定：清零内存中的 KEK/DEK 并关闭连接；何时调用由上层应用决定 */
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_lock(SymphonyDB *db);
+
+/** 解锁：重新派生/解析密钥并重开连接（key_mode=4 需要提供主密码） */
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_unlock(
+    SymphonyDB *db,
+    const char *password,
+    int passwordLen
+);
+
+/** 查询数据库是否处于锁定状态 */
+SYMPHONYSQLITE_EXPORT int sym_db_is_locked(SymphonyDB *db);
+
+/** FULL_ROTATE：生成新版本 DEK_sym（旧版本保留用于解密历史数据），返回新版本号 */
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_rotate_sym_key(
+    SymphonyDB *db,
+    int *outNewVersion
+);
+
+/** 按版本号取出内存中的 DEK_sym 原始字节（32 字节）；返回实际长度，失败 <0 */
+SYMPHONYSQLITE_EXPORT int sym_db_get_sym_key(
+    SymphonyDB *db,
+    int version,
+    unsigned char *outKey,
+    int outCap
+);
+
+/** 获取当前生效的 DEK_sym 版本号 */
+SYMPHONYSQLITE_EXPORT int sym_db_current_sym_key_version(SymphonyDB *db);
+
+/** 锁定内存页（Windows VirtualLock / POSIX mlock）；可选机制 API，上层按需调用；0=成功 */
+SYMPHONYSQLITE_EXPORT int sym_lock_memory(void *addr, size_t len);
+
+/** 解锁内存页；0=成功 */
+SYMPHONYSQLITE_EXPORT int sym_unlock_memory(void *addr, size_t len);
+
+/** 恒定时间内存比较（封装 CRYPTO_memcmp）；相等返回 0，否则非 0 */
+SYMPHONYSQLITE_EXPORT int sym_secure_memcmp(const void *a, const void *b, size_t len);
 
 // ============================================================
 // SQL 注入防护辅助与错误信息控制（审计对齐）

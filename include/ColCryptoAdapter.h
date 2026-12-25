@@ -29,10 +29,6 @@
     #define COLCRYPTO_UNLOAD(handle) dlclose(handle)
 #endif
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 // ============================================================
 // SymphonyCrypto 核心函数指针类型定义
 // 对应 SymphonyCrypto v2.0.0+ 多实例上下文 API
@@ -95,7 +91,32 @@ typedef struct ColCryptoAdapter {
     int key_mode;
     char* table_name;
     char* column_name;
+
+    // 上下文绑定派生密钥（key_mode=0 时由 aesKey + table + column 派生）
+    unsigned char context_key[32];
+    int has_context_key;
+    // HMAC 索引密钥（由 aesKey 派生；legacy 模式为域分离哈希）
+    unsigned char hmac_key[32];
+    int has_hmac_key;
 } ColCryptoAdapter;
+
+// 完整适配器创建参数（对应 SymCryptoConfig 各字段）
+typedef struct {
+    const char* table;
+    const char* column;
+    int key_mode;                // 0/1/2/3
+    const char* aesKey;          // key_mode=0 原始对称密钥
+    int aesKeyLen;
+    int mode;                    // 算法模式 0=AES-GCM 1=AES-CBC 2=SM4-GCM 3=SM4-CBC
+    int encode_type;             // 0=Base64 1=Hex
+    int key_version;
+    int max_failed_attempts;
+    int pbkdf2_iterations;
+    const char* pub_pem;
+    const char* priv_pem;
+    const char* storage_dir;
+    const char* password;
+} ColCryptoAdapterCfg;
 
 // ============================================================
 // 对外 API（供 SymphonySQLite 内部调用）
@@ -114,7 +135,15 @@ int col_crypto_adapter_create(const char* dll_path,
                               const char* storage_dir, const char* password,
                               void** out_adapter);
 
+// 全参数创建（将完整 SymCryptoConfig 传入 sym_crypto_ctx_create）
+int col_crypto_adapter_create_cfg(const char* dll_path,
+                                  const ColCryptoAdapterCfg* cfg,
+                                  void** out_adapter);
+
 void col_crypto_adapter_destroy(void* adapter);
+
+// 当前已加载的适配器数量（0 表示 SymphonyCrypto 未被加载/使用）
+int col_crypto_loaded(void);
 
 // 核心加解密操作
 char* col_crypto_encrypt(void* adapter, const char* plaintext);

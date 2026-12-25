@@ -16,6 +16,8 @@ A high-performance SQLite wrapper library — built-in AES-256 whole-database en
   - Whole-database: AES-256-CBC page-level transparent encryption (sqlite3mc engine), AES data keys wrapped by RSA-4096 (OAEP-SHA256)
   - Column-level: AES-256-GCM + HMAC-SHA256, dynamically loading SymphonyCrypto.dll at runtime (requires >= 2.0.0), zero static dependency at compile time
 - **Four key modes (keyMode 0-3)**: Plaintext key / Local PEM / Built-in key pair / External PEM
+- **Master-password two-layer key architecture (keyMode=4, ADR-014)**: PBKDF2-HMAC-SHA512(password, salt16) -> KEK wrapping independently generated DEK_mc (whole-db) and DEK_sym (column) with AES-256-GCM, stored separately in `.sym` v2; password change only re-wraps DEKs (WRAP_ONLY, data pages untouched); supports DEK_sym version rotation (FULL_ROTATE)
+- **Lock/unlock mechanism APIs**: `sym_db_lock()` / `sym_db_unlock()` (wipe in-memory KEK/DEKs and close connection; no built-in timer, caller decides when), `sym_secure_memcmp()`, `sym_lock_memory()`
 - **Self-describing encryption mode (ADR-013)**: `.sym` sidecar + `_sym_enc_meta` system table; four encryption modes (whole-db / column / table / hybrid) auto-detected on open, zero migration for legacy databases
 - **Security hardening** — key zeroing, XOR obfuscation (symmetric operation, not encryption), path traversal blocking, error message sanitization
 - **SQL injection prevention** — typed parameter binding (TEXT/INT64/DOUBLE/BLOB/NULL), single-statement gate (stacked queries blocked), LIKE wildcard escaping
@@ -25,8 +27,8 @@ A high-performance SQLite wrapper library — built-in AES-256 whole-database en
 - **SIMD acceleration** — SSE4.2 / AVX2 (aligned with the CMake switch)
 - **mmap I/O** — configurable memory-mapped I/O
 - **Database management** — online backup, key rekeying
-- **Pure C ABI** — 64 exported functions, callable from any language
-- **24 CTest entries all passing** — 22 standalone test executables + aggregate runner + 9 column-crypto tests
+- **Pure C ABI** — 76 exported functions, callable from any language
+- **25 CTest entries all passing** — 23 standalone test executables + aggregate runner + 9 column-crypto tests
 
 ### Performance
 
@@ -98,6 +100,7 @@ Core module description:
 | 1       | `sym_db_create/open_encrypted`      | Randomly generated, RSA-wrapped into `<db>.key` file      | `storageDir/private.pem`                              |
 | 2       | `sym_db_create/open_builtin`         | Same as above                                             | Compiled into the library (XOR-obfuscated blob) or external PEM |
 | 3       | `sym_db_create/open_with_pem`        | Same as above                                             | External PEM provided by the caller                   |
+| 4       | `sym_db_create_ex/open_ex` (key_mode=4) | PBKDF2-HMAC-SHA512 password -> KEK wrapping DEK_mc/DEK_sym (`.sym` v2) | None (KEK in memory, wiped by `sym_db_lock`) |
 
 ### Encryption Modes (ADR-013, `SymEncryptMode`)
 
@@ -266,6 +269,7 @@ sym_db_create_builtin("mydata.db", &db);
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Lifecycle                 | `sym_db_open` `sym_db_close` `sym_db_create_encrypted` `sym_db_open_encrypted` `sym_db_create_builtin` `sym_db_open_builtin` `sym_db_open_builtin_with_key` `sym_db_create_with_pem` `sym_db_open_with_pem` |
 | Self-Describing Crypto    | `sym_db_create_ex` `sym_db_open_ex` `sym_db_get_encrypt_mode` `sym_db_set_encrypted_column` `sym_db_list_encrypted_columns` `sym_free_encrypted_columns` |
+| Key Lifecycle Mechanisms  | `sym_db_change_password` `sym_db_lock` `sym_db_unlock` `sym_db_is_locked` `sym_db_rotate_sym_key` `sym_db_get_sym_key` `sym_db_current_sym_key_version` `sym_lock_memory` `sym_unlock_memory` `sym_secure_memcmp` |
 | SQL Execution             | `sym_db_exec` `sym_db_exec_params` `sym_db_bind_params`                                                                                          |
 | Injection & Error Control | `sym_sql_escape_like` `sym_db_set_error_detail` `sym_db_last_error_code` `sym_db_last_error`                                                     |
 | Query                     | `sym_db_query` `sym_db_query_params` `sym_async_query` `sym_async_query_batch` `sym_query_progress` `sym_query_row_count` `sym_query_col_count` `sym_query_get` `sym_query_col_name` `sym_query_free` |
@@ -275,7 +279,7 @@ sym_db_create_builtin("mydata.db", &db);
 | Schema                    | `sym_db_set_schema` `sym_db_get_schema_version`                                                                                                   |
 | Database Management       | `sym_db_rekey` `sym_db_backup`                                                                                                                    |
 | mmap / SIMD / Version     | `sym_db_set_mmap_size` `sym_db_get_mmap_size` `sym_has_simd` `sym_version`                                                                        |
-| Column Crypto             | `sym_col_crypto_create` `sym_col_crypto_destroy` `sym_col_encrypt` `sym_col_decrypt` `sym_col_hmac` `sym_col_crypto_free_string` `sym_col_crypto_last_error` `sym_col_key_generate` `sym_col_key_rotate` `sym_col_key_free` `sym_col_error_string` |
+| Column Crypto             | `sym_col_crypto_create` `sym_col_crypto_create_ex` `sym_col_crypto_destroy` `sym_col_crypto_loaded` `sym_col_encrypt` `sym_col_decrypt` `sym_col_hmac` `sym_col_crypto_free_string` `sym_col_crypto_last_error` `sym_col_key_generate` `sym_col_key_rotate` `sym_col_key_free` `sym_col_error_string` |
 
 ---
 
@@ -299,6 +303,7 @@ Aligned with the SQLite-applicable findings from `SymphonySpec/Audit/SQL 注入�
 | 10    | `SYM_ERR_KEY_MISMATCH`                                       | Master key verification failed                |
 | 11    | `SYM_ERR_MODE_MISMATCH`                                      | Requested mode differs from `.sym`            |
 | 12    | `SYM_ERR_METADATA`                                           | Metadata / HMAC verification failed           |
+| 13    | `SYM_ERR_LOCKED`                                             | Database locked (keys wiped)                  |
 | >=100 | `SYM_ERR_USER_RESERVED`                                      | Reserved for user-defined codes                |
 
 ---
@@ -332,7 +337,7 @@ Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
 
 ## Testing & CI
 
-- **Tests**: 22 standalone test executables (`test_01` ~ `test_22`) + aggregate runner `SymphonySQLiteTests` + 9 column-crypto tests; `ctest -C Debug -j4` runs 24 entries, all passing (60 assertions)
+- **Tests**: 23 standalone test executables (`test_01` ~ `test_23`) + aggregate runner `SymphonySQLiteTests` + 9 column-crypto tests; `ctest -C Debug -j4` runs 25 entries, all passing (70 assertions)
 - **Parallel isolation**: each standalone test uses its own output directory via `SYMPHONY_TEST_DIR`, enabling conflict-free `ctest -j4` parallel runs
 - **CI** (`.github/workflows/ci.yml`):
   - Linux / GCC, Windows / MinGW64 and Windows / MSVC 2022 builds with parallel tests (`ctest -j4`)

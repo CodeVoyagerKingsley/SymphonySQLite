@@ -7,6 +7,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <string>
+#include <openssl/hmac.h>
+#include <openssl/evp.h>
+#include <openssl/crypto.h>
 
 #ifdef _WIN32
     #include <windows.h>
@@ -109,23 +113,43 @@ static const char* locate_symphony_crypto_dll(void) {
 // 公共 API 实现
 // ============================================================
 
-int col_crypto_adapter_create(const char* dll_path,
-                              const char* table, const char* column,
-                              int key_mode, const char* pub_pem, const char* priv_pem,
-                              const char* storage_dir, const char* password,
-                              void** out_adapter) {
-    // 参数检查
-    if (!table || !column || !out_adapter) return COLCRYPTO_ERR_INVALID_PARAM;
-    (void)pub_pem;
-    (void)priv_pem;
-    (void)storage_dir;
-    (void)password;
-    
-    // 1. 确定 DLL 路径
+// 上下文绑定派生：label 域分离的 HMAC-SHA256(key, "symcol-<label>-v1|table|column")
+static void deriveBoundKey(const unsigned char* key, int keyLen, const char* label,
+                           const char* table, const char* column, unsigned char out[32]) {
+    std::string msg = std::string("symcol-") + label + "-v1|" + table + "|" + column;
+    unsigned int outLen = 0;
+    HMAC(EVP_sha256(), key, keyLen, (const unsigned char*)msg.data(), msg.size(), out, &outLen);
+}
+
+// 无原始密钥（key_mode 1/2/3）时的 HMAC 键域分离派生（SHA-256，非密钥化，仅保持确定性）
+static void deriveLegacyHmacKey(const char* table, const char* column, unsigned char out[32]) {
+    std::string msg = std::string("symcol-hmac-v1|legacy|") + table + "|" + column;
+    unsigned int len = 0;
+    EVP_MD_CTX* md = EVP_MD_CTX_new();
+    if (!md) return;
+    if (EVP_DigestInit_ex(md, EVP_sha256(), nullptr) == 1 &&
+        EVP_DigestUpdate(md, msg.data(), msg.size()) == 1) {
+        EVP_DigestFinal_ex(md, out, &len);
+    }
+    EVP_MD_CTX_free(md);
+}
+
+static int g_loaded_adapters = 0;
+
+int col_crypto_loaded(void) {
+    return g_loaded_adapters;
+}
+
+int col_crypto_adapter_create_cfg(const char* dll_path,
+                                  const ColCryptoAdapterCfg* cfg,
+                                  void** out_adapter) {
+    if (!cfg || !cfg->table || !cfg->column || !out_adapter) return COLCRYPTO_ERR_INVALID_PARAM;
+    int key_mode = cfg->key_mode;
+    if (key_mode < 0 || key_mode > 3) return COLCRYPTO_ERR_INVALID_PARAM;
+
     const char* final_dll_path = dll_path ? dll_path : locate_symphony_crypto_dll();
     if (!final_dll_path) return COLCRYPTO_ERR_DLL_NOT_FOUND;
-    
-    // 2. 加载 DLL
+
     void* handle = NULL;
     #ifdef _WIN32
         handle = LoadLibraryA(final_dll_path);
@@ -134,8 +158,7 @@ int col_crypto_adapter_create(const char* dll_path,
         handle = dlopen(final_dll_path, RTLD_LAZY | RTLD_LOCAL);
         if (!handle) return COLCRYPTO_ERR_DLL_LOAD_FAILED;
     #endif
-    
-    // 3. 分配适配器
+
     ColCryptoAdapter* a = (ColCryptoAdapter*)calloc(1, sizeof(ColCryptoAdapter));
     if (!a) {
         #ifdef _WIN32
@@ -145,29 +168,17 @@ int col_crypto_adapter_create(const char* dll_path,
         #endif
         return COLCRYPTO_ERR_ADAPTER_CREATE;
     }
-    
-    // 验证密钥模式
-    if (key_mode < 0 || key_mode > 3) {
-        #ifdef _WIN32
-            FreeLibrary((HMODULE)handle);
-        #else
-            dlclose(handle);
-        #endif
-        return COLCRYPTO_ERR_INVALID_PARAM;
-    }
-    
+
     a->handle = handle;
-    a->table_name = strdup(table);
-    a->column_name = strdup(column);
+    a->table_name = strdup(cfg->table);
+    a->column_name = strdup(cfg->column);
     a->key_mode = key_mode;
-    
-    // 4. 加载核心符号
+
     #define LOAD_SYM(name) \
         do { \
             a->p_##name = load_sym(handle, "sym_crypto_" #name); \
             if (!a->p_##name) { adapter_free(a); return COLCRYPTO_ERR_SYM_MISSING; } \
         } while(0)
-    
     LOAD_SYM(ctx_create);
     LOAD_SYM(ctx_destroy);
     LOAD_SYM(encrypt);
@@ -177,35 +188,97 @@ int col_crypto_adapter_create(const char* dll_path,
     LOAD_SYM(last_error);
     LOAD_SYM(version);
     #undef LOAD_SYM
-    
-    // 5. 版本兼容性检查（需要先创建临时上下文获取版本，或直接调用 version 函数）
-    // 这里先创建一个临时上下文来检查版本
-    // 实际实现中，sym_crypto_version 可能不需要上下文
-    const char* (*p_version)(void*) = (const char*(*)(void*))a->p_version;
+
+    const char* (*p_version)(void) = (const char*(*)(void))a->p_version;
     if (p_version) {
-        // 尝试调用版本函数（传 NULL 上下文尝试）
-        const char* ver = p_version(NULL);
+        const char* ver = p_version();
         if (ver && !version_satisfies(ver, MIN_SYMPHONY_CRYPTO_VERSION)) {
             adapter_free(a);
             return COLCRYPTO_ERR_VERSION_MISMATCH;
         }
     }
-    
-    // 6. 创建实际的加密上下文
-    void* (*p_ctx_create)(const void*) = (void*(*)(const void*))a->p_ctx_create;
-    if (p_ctx_create) {
-        a->crypto_ctx = p_ctx_create(NULL);
-        if (!a->crypto_ctx) {
-            adapter_free(a);
-            return COLCRYPTO_ERR_ADAPTER_CREATE;
+
+    // 密钥派生与 HMAC 键
+    const char* cfgAesKey = NULL;
+    int cfgAesKeyLen = 0;
+    if (key_mode == 0 && cfg->aesKey && cfg->aesKeyLen > 0) {
+        // 上下文绑定：同一 DEK_sym 在不同 (table,column) 下派生不同密钥
+        deriveBoundKey((const unsigned char*)cfg->aesKey, cfg->aesKeyLen, "ctx",
+                       cfg->table, cfg->column, a->context_key);
+        a->has_context_key = 1;
+        deriveBoundKey((const unsigned char*)cfg->aesKey, cfg->aesKeyLen, "hmac",
+                       cfg->table, cfg->column, a->hmac_key);
+        a->has_hmac_key = 1;
+        cfgAesKey = (const char*)a->context_key;
+        cfgAesKeyLen = 32;
+    } else if (key_mode == 0 && cfg->aesKey && cfg->aesKeyLen == 0) {
+        size_t l = strlen(cfg->aesKey);
+        if (l > 0) {
+            deriveBoundKey((const unsigned char*)cfg->aesKey, (int)l, "ctx",
+                           cfg->table, cfg->column, a->context_key);
+            a->has_context_key = 1;
+            deriveBoundKey((const unsigned char*)cfg->aesKey, (int)l, "hmac",
+                           cfg->table, cfg->column, a->hmac_key);
+            a->has_hmac_key = 1;
+            cfgAesKey = (const char*)a->context_key;
+            cfgAesKeyLen = 32;
         }
     } else {
+        deriveLegacyHmacKey(cfg->table, cfg->column, a->hmac_key);
+        a->has_hmac_key = 1;
+    }
+
+    // 构建完整 SymCryptoConfig 并传入（替换原 p_ctx_create(NULL)）
+    SymCryptoConfig sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.mode = (cfg->mode >= 0 && cfg->mode <= 3) ? cfg->mode : 0;
+    sc.keyMode = key_mode;
+    sc.publicKeyPEM = cfg->pub_pem;
+    sc.privateKeyPEM = cfg->priv_pem;
+    sc.storageDir = cfg->storage_dir;
+    sc.password = cfg->password;
+    sc.aesKey = cfgAesKey;
+    sc.aesKeyLen = cfgAesKeyLen;
+    sc.encodeType = cfg->encode_type;
+    sc.bufferSize = 0;
+    sc.pbkdf2Iterations = cfg->pbkdf2_iterations;
+    sc.keyVersion = cfg->key_version;
+    sc.maxFailedAttempts = cfg->max_failed_attempts;
+    sc.fileIOMode = 0;
+
+    void* (*p_ctx_create)(const void*) = (void*(*)(const void*))a->p_ctx_create;
+    if (!p_ctx_create) {
         adapter_free(a);
         return COLCRYPTO_ERR_SYM_MISSING;
     }
-    
+    a->crypto_ctx = p_ctx_create(&sc);
+    if (!a->crypto_ctx) {
+        adapter_free(a);
+        return COLCRYPTO_ERR_ADAPTER_CREATE;
+    }
+
+    g_loaded_adapters++;
     *out_adapter = a;
     return COLCRYPTO_OK;
+}
+
+int col_crypto_adapter_create(const char* dll_path,
+                              const char* table, const char* column,
+                              int key_mode, const char* pub_pem, const char* priv_pem,
+                              const char* storage_dir, const char* password,
+                              void** out_adapter) {
+    ColCryptoAdapterCfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.table = table;
+    cfg.column = column;
+    cfg.key_mode = key_mode;
+    cfg.pub_pem = pub_pem;
+    cfg.priv_pem = priv_pem;
+    cfg.storage_dir = storage_dir;
+    cfg.password = password;
+    cfg.mode = 0;
+    cfg.encode_type = 0;
+    return col_crypto_adapter_create_cfg(dll_path, &cfg, out_adapter);
 }
 
 void col_crypto_adapter_destroy(void* adapter) {
@@ -216,6 +289,9 @@ void col_crypto_adapter_destroy(void* adapter) {
             ((void(*)(void*))a->p_ctx_destroy)(a->crypto_ctx);
             a->crypto_ctx = NULL;
         }
+        if (g_loaded_adapters > 0) g_loaded_adapters--;
+        if (a->has_hmac_key) OPENSSL_cleanse(a->hmac_key, sizeof(a->hmac_key));
+        if (a->has_context_key) OPENSSL_cleanse(a->context_key, sizeof(a->context_key));
         adapter_free(a);
     }
 }
@@ -239,21 +315,13 @@ char* col_crypto_decrypt(void* adapter, const char* ciphertext_b64) {
 char* col_crypto_hmac(void* adapter, const char* plaintext) {
     ColCryptoAdapter* a = (ColCryptoAdapter*)adapter;
     if (!a || !a->crypto_ctx || !a->p_hmac || !plaintext) return NULL;
-    
-    // 派生 HMAC 密钥：从列 DEK 派生固定 HMAC 密钥
-    // 简化：使用固定派生逻辑，实际应从列 DEK 派生
-    static unsigned char hmac_key[32] = {
-        0x24, 0x7A, 0x9E, 0x3C, 0x5F, 0x8A, 0x1D, 0x7B,
-        0x9C, 0xE4, 0x2F, 0x6A, 0x3D, 0x8B, 0x1E, 0x5F,
-        0x7C, 0x4A, 0x9E, 0x2D, 0x6B, 0x1F, 0x8A, 0x3C,
-        0x5E, 0x7D, 0x4B, 0x9F, 0x2A, 0x6C, 0x1E, 0x8F
-    };
-    
-    char* (*p_hmac)(void*, const unsigned char*, int, const unsigned char*, int, int) = 
+    if (!a->has_hmac_key) return NULL;
+
+    char* (*p_hmac)(void*, const unsigned char*, int, const unsigned char*, int, int) =
         (char*(*)(void*, const unsigned char*, int, const unsigned char*, int, int))a->p_hmac;
-    
-    return p_hmac(a->crypto_ctx, (const unsigned char*)plaintext, strlen(plaintext),
-                  hmac_key, 32, 0); // 0 = SYM_HASH_SHA256
+
+    return p_hmac(a->crypto_ctx, (const unsigned char*)plaintext, (int)strlen(plaintext),
+                  a->hmac_key, 32, 0); // 0 = SYM_HASH_SHA256
 }
 
 const char* col_crypto_last_error(void* adapter) {
@@ -296,7 +364,3 @@ const char* col_crypto_error_string(int err) {
     }
     return "Unknown error";
 }
-
-#ifdef __cplusplus
-}
-#endif
