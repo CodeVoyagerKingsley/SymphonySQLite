@@ -1,0 +1,54 @@
+name: Smoke
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Smoke / Linux GCC
+            os: ubuntu-latest
+            shell: bash
+          - name: Smoke / Windows MinGW64
+            os: windows-latest
+            shell: msys2 {0}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup MSYS2 (MinGW64)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-openssl
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev ninja-build
+      - name: Record toolchain versions
+        run: gcc --version && cmake --version && ninja --version
+      - name: Configure (smoke only)
+        run: >-
+          cmake -S . -B build-smoke -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DSYMPHONY_BUILD_FULL_TESTS=OFF -DBUILD_KEYGEN=OFF
+      - name: Build
+        run: cmake --build build-smoke -j4
+      - name: Run smoke tests (ctest -L smoke)
+        run: ctest --test-dir build-smoke -C Release -L smoke -j4 --output-on-failure

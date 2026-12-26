@@ -6,20 +6,44 @@ on:
   pull_request:
     branches: [ master, main ]
 
+permissions:
+  contents: read
+
 jobs:
   linux:
     name: Linux / GCC / Release
     runs-on: ubuntu-latest
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev ccache
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: linux-gcc-ccache-${{ github.sha }}
+          restore-keys: linux-gcc-ccache-
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: cmake --build build -j4
       - name: Parallel tests (ctest -j4)
         run: ctest --test-dir build -C Release -j4 --output-on-failure
+      - name: Stage build artifacts
+        run: |
+          mkdir -p artifacts
+          find build/bin -type f \( -name '*.exe' -o -name '*.dll' -o -name '*.so*' \) -exec cp -t artifacts/ {} +
+          ls -la artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symphonysqlite-linux-gcc-${{ github.sha }}
+          path: artifacts/
+          retention-days: 7
 
   windows-mingw:
     name: Windows / MinGW64 / Release
@@ -44,6 +68,16 @@ jobs:
         run: cmake --build build -j4
       - name: Parallel tests (ctest -j4)
         run: ctest --test-dir build -C Release -j4 --output-on-failure
+      - name: Stage build artifacts
+        run: |
+          mkdir -p artifacts
+          find build/bin -type f \( -name '*.exe' -o -name '*.dll' \) -exec cp -t artifacts/ {} +
+          ls -la artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symphonysqlite-windows-mingw64-${{ github.sha }}
+          path: artifacts/
+          retention-days: 7
 
   windows-msvc:
     name: Windows / MSVC 2022 (x64)
@@ -62,6 +96,19 @@ jobs:
         run: cmake --build build --config Release -j4
       - name: Parallel tests (ctest -j4)
         run: ctest --test-dir build -C Release -j4 --output-on-failure
+      - name: Stage build artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          Get-ChildItem -Path build/bin -Recurse -File -Include *.exe,*.dll |
+            Where-Object { $_.FullName -notmatch 'test_output' } |
+            Copy-Item -Destination artifacts -Force
+          Get-ChildItem artifacts | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symphonysqlite-windows-msvc-${{ github.sha }}
+          path: artifacts/
+          retention-days: 7
 
   sanitizer:
     name: Linux / ASan + UBSan
@@ -95,16 +142,43 @@ jobs:
           cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_C_FLAGS="--coverage -g -O0"
           -DCMAKE_CXX_FLAGS="--coverage -g -O0"
+          -DCMAKE_EXE_LINKER_FLAGS="--coverage"
+          -DCMAKE_SHARED_LINKER_FLAGS="--coverage"
       - name: Build
         run: cmake --build build-cov -j4
       - name: Tests
         run: ctest --test-dir build-cov -C Debug -j4 --output-on-failure
-      - name: Generate coverage.json
-        run: gcovr --root . --exclude '3rdparty/' --exclude 'build.*/' --json coverage.json --print-summary
+      - name: Detect gcov executable
+        run: |
+          GCOV_EXE=$(command -v gcov || command -v x86_64-linux-gnu-gcov)
+          echo "GCOV_EXE=$GCOV_EXE" >> "$GITHUB_ENV"
+          "$GCOV_EXE" --version
+      - name: Generate coverage reports (json + xml + html)
+        run: |
+          mkdir -p coverage
+          gcovr --root . \
+            --exclude '3rdparty/' \
+            --exclude 'build.*/' \
+            --exclude '.*test_output' \
+            --gcov-executable "$GCOV_EXE" \
+            --json coverage.json \
+            --xml coverage.xml \
+            --html-details coverage/index.html \
+            --print-summary | tee gcovr-summary.txt
+          {
+            echo "## Coverage baseline (no threshold)"
+            echo '```'
+            cat gcovr-summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: coverage
-          path: coverage.json
+          name: coverage-${{ github.sha }}
+          path: |
+            coverage.json
+            coverage.xml
+            coverage/
+          retention-days: 7
 
   docs:
     name: Doxygen HTML / GitHub Pages

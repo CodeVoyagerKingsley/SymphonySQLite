@@ -37,6 +37,7 @@ int run_test_20_sql_injection(int *passed, int *failed);
 int run_test_21_rekey_backup(int *passed, int *failed);
 int run_test_22_risk_hardening(int *passed, int *failed);
 int run_test_23_encryption_layer(int *passed, int *failed);
+int run_test_24_cross_consistency(int *passed, int *failed);
 
 // ============================================================
 // 测试注册表（名称 -> 入口函数）
@@ -71,6 +72,7 @@ static TestEntry g_tests[] = {
     {"test_21_rekey_backup",      (TestEntryFunc)run_test_21_rekey_backup},
     {"test_22_risk_hardening",    (TestEntryFunc)run_test_22_risk_hardening},
     {"test_23_encryption_layer",  (TestEntryFunc)run_test_23_encryption_layer},
+    {"test_24_cross_consistency", (TestEntryFunc)run_test_24_cross_consistency},
 };
 
 static const int g_testCount = sizeof(g_tests) / sizeof(g_tests[0]);

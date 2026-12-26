@@ -3,6 +3,20 @@
 All notable changes to SymphonySQLite are documented here.
 本文件记录 SymphonySQLite 的所有重要变更，格式遵循 Semantic Versioning。
 
+## [Unreleased]
+
+### Added
+- CI construction (plans/14): smoke test set S-01~S-04 (`smoke_01_open_close` / `smoke_02_table_create` / `smoke_03_insert_select` / `smoke_04_transaction_rollback`) with CTest labels (`smoke` / `col_crypto` / `full`) and timeouts; standalone `.github/workflows/smoke.yml` (Linux GCC + Windows MinGW64) | CI 建设（plans/14）：冒烟用例集 S-01~S-04、CTest 分层标签与超时、独立 smoke workflow（Linux GCC + Windows MinGW64）
+- `test_24_cross_consistency` (5 assertions): fixed-key deterministic query-result hex vector (X-02) + logical-dump SHA-256 vector (X-01, not file bytes) + reopen / `.sym` sidecar logical hash consistency | 新增 `test_24_cross_consistency`（5 断言）：固定密钥确定性查询结果 Hex 向量（X-02）+ 逻辑转储 SHA-256 向量（X-01，非文件字节）+ 重开 / `.sym` sidecar 逻辑哈希一致性
+- CI coverage now outputs `coverage.json` + `coverage.xml` + `coverage/index.html` with explicit `gcov` detection and baseline summary; build artifacts uploaded per chain (`<chain>-${{ github.sha }}`, 7-day retention); Linux GCC job uses ccache | CI 覆盖率输出 json/xml/html + gcov 探测与基线摘要；各链上传构建产物（链名 + sha，保留 7 天）；Linux GCC 启用 ccache
+- CMake option `SYMPHONY_BUILD_FULL_TESTS` (default ON) to allow smoke-only CI builds | 新增 CMake 选项 `SYMPHONY_BUILD_FULL_TESTS`（默认 ON），支持仅冒烟 CI 构建
+
+### Changed
+- Test suite is now 30 CTest entries: 24 standalone (`test_01`~`test_24`) + aggregate + column crypto + 4 smoke (66 + 9 + 8 = 83 assertions) | 测试套件增至 30 项 CTest：24 独立 + 汇总 + 列加密 + 4 冒烟（66 + 9 + 8 = 83 断言）
+
+### Deferred
+- Mull mutation testing (P-05/P-06): feasibility study recorded as deferred — no local Linux environment (WSL prohibited by user constraint) and Mull binaries require tightly matched LLVM versions; per plan, no regex-script fallback is introduced | Mull 变异测试（P-05/P-06）：可行性结论为暂缓——本地无 Linux 环境（用户禁用 WSL）且 Mull 二进制与 LLVM 版本强绑定；按计划不引入正则脚本替代
+
 ## [2.6.0] - 2026-12-25
 
 ### Added

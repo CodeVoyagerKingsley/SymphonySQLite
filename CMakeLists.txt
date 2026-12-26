@@ -267,7 +267,36 @@ install(EXPORT ${PROJECT_NAME}Targets
 option(BUILD_TESTS "Build unit tests" ON)
 if(BUILD_TESTS)
 	enable_testing()
-	
+
+	# 通用测试目标配置（汇总入口、单测试与冒烟可执行共用）
+	function(sym_configure_test_target tgt)
+		target_include_directories(${tgt} PRIVATE
+				${CMAKE_CURRENT_SOURCE_DIR}/src
+				${SQLITE3MC_ROOT}
+		)
+		target_compile_definitions(${tgt} PRIVATE SYMPHONYSQLITE_LIBRARY)
+		if(MSVC)
+			target_compile_options(${tgt} PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
+			target_link_libraries(${tgt} PRIVATE
+					kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib
+			)
+		else()
+			if(UNIX)
+				target_link_libraries(${tgt} PRIVATE pthread dl)
+			elseif(MINGW)
+				target_link_libraries(${tgt} PRIVATE pthread)
+				target_link_options(${tgt} PRIVATE -Wl,--enable-auto-import)
+			endif()
+		endif()
+		set_target_properties(${tgt} PROPERTIES
+				RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+		)
+	endfunction()
+
+	# plans/14 P-01：全量测试开关（冒烟专用构建可关闭以缩短 CI 时间）
+	option(SYMPHONY_BUILD_FULL_TESTS "Build full test suite (col_crypto + aggregate + single tests)" ON)
+	if(SYMPHONY_BUILD_FULL_TESTS)
+
 	# 列级加密专用测试 (C 语言编译)
 	add_executable(test_col_crypto test/test_col_crypto.c)
 	target_link_libraries(test_col_crypto PRIVATE ${PROJECT_NAME})
@@ -294,40 +323,22 @@ if(BUILD_TESTS)
 			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 	)
 	add_test(NAME test_col_crypto COMMAND test_col_crypto)
-	
-	# 通用测试目标配置（汇总入口与单测试可执行共用）
-	function(sym_configure_test_target tgt)
-		target_include_directories(${tgt} PRIVATE
-				${CMAKE_CURRENT_SOURCE_DIR}/src
-				${SQLITE3MC_ROOT}
-		)
-		target_compile_definitions(${tgt} PRIVATE SYMPHONYSQLITE_LIBRARY)
-		if(MSVC)
-			target_compile_options(${tgt} PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
-			target_link_libraries(${tgt} PRIVATE
-					kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib
-			)
-		else()
-			if(UNIX)
-				target_link_libraries(${tgt} PRIVATE pthread dl)
-			elseif(MINGW)
-				target_link_libraries(${tgt} PRIVATE pthread)
-				target_link_options(${tgt} PRIVATE -Wl,--enable-auto-import)
-			endif()
-		endif()
-		set_target_properties(${tgt} PROPERTIES
-				RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
-		)
-	endfunction()
-
+	set_tests_properties(test_col_crypto PROPERTIES
+			LABELS "col_crypto"
+			TIMEOUT 60
+	)
 	# 原有测试（拆分版：test_main.cpp 骨架 + test_*.cpp 独立测试文件）
 	file(GLOB TEST_SOURCES "test/test_*.cpp")
 	list(FILTER TEST_SOURCES EXCLUDE REGEX "test/test_(main|single_main)\\.cpp$")
 	if(TEST_SOURCES)
 		add_executable(SymphonySQLiteTests test/test_main.cpp ${TEST_SOURCES})
-		target_link_libraries(SymphonySQLiteTests PRIVATE ${PROJECT_NAME})
+		target_link_libraries(SymphonySQLiteTests PRIVATE ${PROJECT_NAME} OpenSSL::Crypto)
 		sym_configure_test_target(SymphonySQLiteTests)
 		add_test(NAME SymphonySQLiteTests COMMAND SymphonySQLiteTests)
+		set_tests_properties(SymphonySQLiteTests PROPERTIES
+				LABELS "full"
+				TIMEOUT 180
+		)
 	endif()
 
 	# 06-TEST-SPLIT 阶段 4：每组测试生成独立可执行，供 ctest -jN 并行运行
@@ -357,6 +368,7 @@ if(BUILD_TESTS)
 				test_21_rekey_backup
 				test_22_risk_hardening
 				test_23_encryption_layer
+				test_24_cross_consistency
 		)
 		foreach(t ${SINGLE_TEST_NAMES})
 			set(src "test/${t}.cpp")
@@ -368,14 +380,47 @@ if(BUILD_TESTS)
 						SYM_SINGLE_TEST_NAME="${t}"
 				)
 				sym_configure_test_target(${t})
+				if(t STREQUAL "test_24_cross_consistency")
+					# X-01 逻辑转储 SHA-256 向量：直接使用 OpenSSL SHA256 作为独立参考实现
+					target_link_libraries(${t} PRIVATE OpenSSL::Crypto)
+				endif()
 				add_test(NAME ${t} COMMAND ${t})
 				# 每个独立测试进程使用专属输出目录，避免 ctest -jN 并行时文件冲突
 				set_tests_properties(${t} PROPERTIES
+						LABELS "full"
+						TIMEOUT 60
 						ENVIRONMENT "SYMPHONY_TEST_DIR=test_output_single/${t}"
 				)
 			endif()
 		endforeach()
 	endif()
+	endif() # SYMPHONY_BUILD_FULL_TESTS
+
+	# plans/14 P-01：冒烟用例集 S-01~S-04（独立可执行 + LABELS smoke + TIMEOUT 30）
+	option(SYMPHONY_BUILD_SMOKE_TESTS "Build smoke test executables (S-01~S-04)" ON)
+	if(SYMPHONY_BUILD_SMOKE_TESTS)
+	set(SMOKE_TEST_NAMES
+			smoke_01_open_close
+			smoke_02_table_create
+			smoke_03_insert_select
+			smoke_04_transaction_rollback
+	)
+	foreach(t ${SMOKE_TEST_NAMES})
+		add_executable(${t} test/test_single_main.cpp test/test_smoke.cpp)
+		target_link_libraries(${t} PRIVATE ${PROJECT_NAME})
+		target_compile_definitions(${t} PRIVATE
+				SYM_SINGLE_TEST_FUNC=run_${t}
+				SYM_SINGLE_TEST_NAME="${t}"
+		)
+		sym_configure_test_target(${t})
+		add_test(NAME ${t} COMMAND ${t})
+		set_tests_properties(${t} PROPERTIES
+				LABELS "smoke"
+				TIMEOUT 30
+				ENVIRONMENT "SYMPHONY_TEST_DIR=test_output_smoke/${t}"
+		)
+	endforeach()
+	endif() # SYMPHONY_BUILD_SMOKE_TESTS
 endif()
 
 # ============================================================

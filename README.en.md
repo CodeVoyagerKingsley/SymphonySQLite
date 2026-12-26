@@ -28,7 +28,7 @@ A high-performance SQLite wrapper library — built-in AES-256 whole-database en
 - **mmap I/O** — configurable memory-mapped I/O
 - **Database management** — online backup, key rekeying
 - **Pure C ABI** — 76 exported functions, callable from any language
-- **25 CTest entries all passing** — 23 standalone test executables + aggregate runner + 9 column-crypto tests
+- **30 CTest entries all passing** — 24 standalone functional test executables + aggregate runner + 9 column-crypto tests + 4 smoke tests (`smoke_*`, supports `ctest -L smoke` quick trunk verification)
 
 ### Performance
 
@@ -337,12 +337,14 @@ Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
 
 ## Testing & CI
 
-- **Tests**: 23 standalone test executables (`test_01` ~ `test_23`) + aggregate runner `SymphonySQLiteTests` + 9 column-crypto tests; `ctest -C Debug -j4` runs 25 entries, all passing (70 assertions)
+- **Tests**: 24 standalone functional test executables (`test_01` ~ `test_24`) + aggregate runner `SymphonySQLiteTests` + 9 column-crypto tests + 4 smoke tests (`smoke_01_open_close` ~ `smoke_04_transaction_rollback`); `ctest -C Debug -j4` runs 30 entries, all passing (66 + 9 + 8 = 83 assertions)
+- **CTest layers**: labels `smoke` (4 entries, timeout 30s) / `col_crypto` (1 entry) / `full` (24 standalone + aggregate, timeout 60/180s); `ctest -L smoke` for quick trunk verification (standalone `.github/workflows/smoke.yml`, Linux GCC + Windows MinGW64)
 - **Parallel isolation**: each standalone test uses its own output directory via `SYMPHONY_TEST_DIR`, enabling conflict-free `ctest -j4` parallel runs
-- **CI** (`.github/workflows/ci.yml`):
-  - Linux / GCC, Windows / MinGW64 and Windows / MSVC 2022 builds with parallel tests (`ctest -j4`)
+- **CI** (`.github/workflows/ci.yml` + `.github/workflows/smoke.yml`):
+  - Linux / GCC (with ccache), Windows / MinGW64 and Windows / MSVC 2022 builds with parallel tests (`ctest -j4`)
   - Linux ASan + UBSan
-  - gcovr coverage (produces `coverage.json`)
+  - gcovr coverage (produces `coverage.json` / `coverage.xml` / `coverage/index.html`; baseline only, no threshold yet)
+  - Build artifacts uploaded per chain (chain name + commit sha, 7-day retention)
   - Doxygen API documentation published to GitHub Pages
 - **API index**: `python scripts/gen_api_docs.py` generates `docs/api_index.json`; `python scripts/query_docs.py <name>` queries it
 
@@ -356,10 +358,10 @@ This project is paired with a dedicated specification repository, `SymphonySpec/
 | ----------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `00-INDEX.md`                 | Master index of the documentation system                                                              |
 | `01-STATE.md`                 | Single authoritative current state (version, architecture, modules, APIs, known issues)               |
-| `02-DECISIONS.md`             | Architecture Decision Records ADR-001 ~ ADR-013                                                       |
-| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-030                                                                |
+| `02-DECISIONS.md`             | Architecture Decision Records ADR-001 ~ ADR-013 (see also `docs/adr/` ADR-014 ~ ADR-016)               |
+| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-033                                                                |
 | `AI_SESSION_BOOTSTRAP.md`     | AI collaboration session rules BS-001 ~ BS-009 (including the BS-008 archiving procedure)             |
-| `plans/`                      | Implementation plans (defect remediation / test split / column crypto / encryption mode / SQL injection hardening, 10 documents) |
+| `plans/`                      | Implementation plans (defect remediation / test split / column crypto / encryption mode / SQL injection hardening / CI construction, 14 documents) |
 | `log/`                        | Daily development logs (archived by date)                                                             |
 | `docs/archive/`               | Historical archived files                                                                             |
 

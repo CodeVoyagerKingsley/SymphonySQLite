@@ -28,7 +28,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - **mmap 内存映射 I/O** — 可配置
 - **数据库管理** — 在线备份、密钥更换
 - **纯 C ABI** — 76 个导出函数，任何语言可调用
-- **25 项 CTest 全绿** — 23 组独立测试可执行 + 汇总入口 + 9 项列加密测试
+- **30 项 CTest 全绿** — 24 组独立功能测试可执行 + 汇总入口 + 9 项列加密测试 + 4 项冒烟测试（`smoke_*`，支持 `ctest -L smoke` 快速主干验证）
 
 ### 性能
 
@@ -337,12 +337,14 @@ sym_db_create_builtin("mydata.db", &db);
 
 ## 测试与 CI
 
-- **测试**：23 个独立测试可执行（`test_01` ~ `test_23`）+ 汇总入口 `SymphonySQLiteTests` + 9 项列加密测试，`ctest -C Debug -j4` 共 25 项全部通过（70 断言）
+- **测试**：24 个独立功能测试可执行（`test_01` ~ `test_24`）+ 汇总入口 `SymphonySQLiteTests` + 9 项列加密测试 + 4 项冒烟测试（`smoke_01_open_close` ~ `smoke_04_transaction_rollback`），`ctest -C Debug -j4` 共 30 项全部通过（66 + 9 + 8 = 83 断言）
+- **CTest 分层**：标签 `smoke`（4 项，TIMEOUT 30s）/ `col_crypto`（1 项）/ `full`（24 个独立测试 + 汇总，TIMEOUT 60/180s）；`ctest -L smoke` 用于快速主干验证（独立 `.github/workflows/smoke.yml`，Linux GCC + Windows MinGW64）
 - **并行隔离**：每个独立测试通过 `SYMPHONY_TEST_DIR` 使用专属输出目录，支持 `ctest -j4` 无冲突并行
-- **CI**（`.github/workflows/ci.yml`）：
-  - Linux / GCC、Windows / MinGW64 与 Windows / MSVC 2022 构建并行测试（`ctest -j4`）
+- **CI**（`.github/workflows/ci.yml` + `.github/workflows/smoke.yml`）：
+  - Linux / GCC（启用 ccache）、Windows / MinGW64 与 Windows / MSVC 2022 构建并行测试（`ctest -j4`）
   - Linux ASan + UBSan 动态检测
-  - gcovr 覆盖率（产出 `coverage.json`）
+  - gcovr 覆盖率（产出 `coverage.json` / `coverage.xml` / `coverage/index.html`，初期只记录基线不设阈值）
+  - 构建产物 artifact 上传（链名 + commit sha，保留 7 天）
   - Doxygen API 文档发布到 GitHub Pages
 - **API 索引**：`python scripts/gen_api_docs.py` 生成 `docs/api_index.json`，`python scripts/query_docs.py <名称>` 查询
 
@@ -356,10 +358,10 @@ sym_db_create_builtin("mydata.db", &db);
 | ------------------------------- | ---------------------------------------------------------- |
 | `00-INDEX.md`                   | 文档体系总索引                                             |
 | `01-STATE.md`                   | 唯一权威现状（版本、架构、模块、API、已知问题）            |
-| `02-DECISIONS.md`               | 架构决策记录 ADR-001 ~ ADR-013                             |
-| `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-030                       |
+| `02-DECISIONS.md`               | 架构决策记录 ADR-001 ~ ADR-013（另见 `docs/adr/` ADR-014 ~ ADR-016） |
+| `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-033                       |
 | `AI_SESSION_BOOTSTRAP.md`       | AI 协作会话规则 BS-001 ~ BS-009（含 BS-008 归档流程）      |
-| `plans/`                        | 实施计划（缺陷治理 / 测试拆分 / 列级加密 / 加密模式 / SQL 注入加固等 10 份） |
+| `plans/`                        | 实施计划（缺陷治理 / 测试拆分 / 列级加密 / 加密模式 / SQL 注入加固 / CI 建设等 14 份） |
 | `log/`                          | 每日开发流水账（按日期归档）                               |
 | `docs/archive/`                 | 历史归档文件                                               |
 
