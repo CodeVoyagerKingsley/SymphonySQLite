@@ -14,6 +14,9 @@ All notable changes to SymphonySQLite are documented here.
 ### Changed
 - Test suite is now 30 CTest entries: 24 standalone (`test_01`~`test_24`) + aggregate + column crypto + 4 smoke (66 + 9 + 8 = 83 assertions) | 测试套件增至 30 项 CTest：24 独立 + 汇总 + 列加密 + 4 冒烟（66 + 9 + 8 = 83 断言）
 
+### Fixed
+- CI build/runtime fixes: POSIX headers (`unistd.h`/`sys/types.h`/`_GNU_SOURCE`) for `readlink`/`mlock` on Linux; `keygen` Windows libs restricted to WIN32; `bcrypt` linkage on Windows/MSVC/MinGW; explicit OpenSSL roots (MSVC preinstalled 3.6.5, MSYS2 prefix); docs job generates `compile_commands.json` + clang-tools; column-crypto tests skip when optional SymphonyCrypto runtime is absent; build failures emit `::error` annotations | CI 构建/运行修复：Linux 补充 POSIX 头（unistd.h/sys/types.h/_GNU_SOURCE）修复 readlink/mlock；keygen Windows 库仅限 WIN32；Windows/MSVC/MinGW 链接 bcrypt；显式 OpenSSL 根路径（MSVC 预装 3.6.5、MSYS2 前缀）；docs job 生成 compile_commands.json + clang-tools；SymphonyCrypto 运行时缺失时列加密测试跳过；构建失败输出 ::error 注解
+
 ### Deferred
 - Mull mutation testing (P-05/P-06): feasibility study recorded as deferred — no local Linux environment (WSL prohibited by user constraint) and Mull binaries require tightly matched LLVM versions; per plan, no regex-script fallback is introduced | Mull 变异测试（P-05/P-06）：可行性结论为暂缓——本地无 Linux 环境（用户禁用 WSL）且 Mull 二进制与 LLVM 版本强绑定；按计划不引入正则脚本替代
 
