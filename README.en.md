@@ -345,7 +345,7 @@ Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
   - Linux ASan + UBSan
   - gcovr coverage (produces `coverage.json` / `coverage.xml` / `coverage/index.html`; baseline only, no threshold yet)
   - Build artifacts uploaded per chain (chain name + commit sha, 7-day retention)
-  - Doxygen API documentation published to GitHub Pages
+  - Doxygen API documentation and `docs/api_index.json` uploaded as docs artifact (7-day retention; can switch back to Pages deployment after enabling GitHub Pages in repo settings)
 - **API index**: `python scripts/gen_api_docs.py` generates `docs/api_index.json`; `python scripts/query_docs.py <name>` queries it
 
 ---

@@ -307,15 +307,8 @@ jobs:
           retention-days: 7
 
   docs:
-    name: Doxygen HTML / GitHub Pages
+    name: Doxygen HTML / API Index
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Doxygen, clang tools and OpenSSL headers
@@ -336,11 +329,10 @@ jobs:
           command -v clang-extdef-mapping
       - name: Generate API index and HTML
         run: python3 scripts/gen_api_docs.py && doxygen Doxyfile
-      - uses: actions/configure-pages@v5
+      - uses: actions/upload-artifact@v4
         with:
-          enablement: true
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs/html
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          name: symphonysqlite-docs-${{ github.sha }}
+          path: |
+            docs/html
+            docs/api_index.json
+          retention-days: 7

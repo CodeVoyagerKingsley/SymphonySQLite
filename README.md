@@ -345,7 +345,7 @@ sym_db_create_builtin("mydata.db", &db);
   - Linux ASan + UBSan 动态检测
   - gcovr 覆盖率（产出 `coverage.json` / `coverage.xml` / `coverage/index.html`，初期只记录基线不设阈值）
   - 构建产物 artifact 上传（链名 + commit sha，保留 7 天）
-  - Doxygen API 文档发布到 GitHub Pages
+  - Doxygen API 文档与 `docs/api_index.json` 打包为 docs artifact（保留 7 天；仓库启用 GitHub Pages 后可改回自动部署）
 - **API 索引**：`python scripts/gen_api_docs.py` 生成 `docs/api_index.json`，`python scripts/query_docs.py <名称>` 查询
 
 ---
