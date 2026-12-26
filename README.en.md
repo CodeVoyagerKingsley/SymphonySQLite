@@ -14,7 +14,7 @@ A high-performance SQLite wrapper library — built-in AES-256 whole-database en
 
 - **Dual-layer encryption**
   - Whole-database: AES-256-CBC page-level transparent encryption (sqlite3mc engine), AES data keys wrapped by RSA-4096 (OAEP-SHA256)
-  - Column-level: AES-256-GCM + HMAC-SHA256, dynamically loading SymphonyCrypto.dll at runtime (requires >= 2.0.0), zero static dependency at compile time
+  - Column-level cryptography: AES-256-GCM + HMAC-SHA256, dynamically loading the SymphonyCrypto runtime library at runtime (Windows `SymphonyCrypto.dll` / Linux `libsymphonycrypto.so`, requires >= 2.0.0); CMake stages it next to build outputs, zero static dependency at compile time
 - **Four key modes (keyMode 0-3)**: Plaintext key / Local PEM / Built-in key pair / External PEM
 - **Master-password two-layer key architecture (keyMode=4, ADR-014)**: PBKDF2-HMAC-SHA512(password, salt16) -> KEK wrapping independently generated DEK_mc (whole-db) and DEK_sym (column) with AES-256-GCM, stored separately in `.sym` v2; password change only re-wraps DEKs (WRAP_ONLY, data pages untouched); supports DEK_sym version rotation (FULL_ROTATE)
 - **Lock/unlock mechanism APIs**: `sym_db_lock()` / `sym_db_unlock()` (wipe in-memory KEK/DEKs and close connection; no built-in timer, caller decides when), `sym_secure_memcmp()`, `sym_lock_memory()`
@@ -88,7 +88,7 @@ Core module description:
 | **AsyncWriteQueue**   | Non-blocking write queue; background Writer thread executes tasks in batches                        |
 | **BufferPool**        | Batches SQL statements, commits when threshold reached, reducing transaction overhead              |
 | **Encryption Engine** | AES-256 transparent encryption + RSA-4096 asymmetric key management                                |
-| **Column Crypto**     | ColCryptoAdapter dynamically loads SymphonyCrypto.dll; AES-256-GCM + HMAC-SHA256                    |
+| **Column Crypto**     | ColCryptoAdapter dynamically loads the SymphonyCrypto runtime library (Windows `SymphonyCrypto.dll` / Linux `libsymphonycrypto.so`); AES-256-GCM + HMAC-SHA256 |
 | **SIMD Acceleration** | SSE4.2 / AVX2 for fast memory copy and Hex encoding                                                |
 | **Schema Management** | Built-in `_sym_schema_version` version tracking with custom extension support                      |
 
@@ -121,7 +121,7 @@ Core module description:
 - C++20 compatible compiler (MSVC 2022 / GCC 10+ / Clang 10+)
 - OpenSSL 3.x
 - sqlite3mc (SQLite 3.53.1 core, included in `3rdparty/`, no additional download required)
-- SymphonyCrypto.dll (optional, only for column-level encryption, loaded at runtime)
+- SymphonyCrypto runtime library (bundled prebuilt module in `3rdparty/SymphonyCrypto/`, required only for column-level crypto, loaded dynamically at runtime; CMake copies it next to build outputs)
 
 ### Method 1: CMake Integration (Recommended)
 
@@ -338,14 +338,16 @@ Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
 ## Testing & CI
 
 - **Tests**: 24 standalone functional test executables (`test_01` ~ `test_24`) + aggregate runner `SymphonySQLiteTests` + 9 column-crypto tests + 4 smoke tests (`smoke_01_open_close` ~ `smoke_04_transaction_rollback`); `ctest -C Debug -j4` runs 30 entries, all passing (66 + 9 + 8 = 83 assertions)
-- **CTest layers**: labels `smoke` (4 entries, timeout 30s) / `col_crypto` (1 entry) / `full` (24 standalone + aggregate, timeout 60/180s); `ctest -L smoke` for quick trunk verification (standalone `.github/workflows/smoke.yml`, Linux GCC + Windows MinGW64)
+- **CTest layers**: labels `smoke` (4 entries, timeout 30s) / `col_crypto` (1 entry) / `full` (24 standalone + aggregate, timeout 300/420s); `ctest -L smoke` for quick trunk verification (standalone `.github/workflows/smoke.yml`, Linux GCC + Windows MinGW64)
 - **Parallel isolation**: each standalone test uses its own output directory via `SYMPHONY_TEST_DIR`, enabling conflict-free `ctest -j4` parallel runs
-- **CI** (`.github/workflows/ci.yml` + `.github/workflows/smoke.yml`):
-  - Linux / GCC (with ccache), Windows / MinGW64 and Windows / MSVC 2022 builds with parallel tests (`ctest -j4`)
+- **CI** (`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`):
+  - Linux / GCC (with ccache), Windows / MinGW64 and Windows / MSVC 2022 builds with parallel tests (`ctest -j4`); all three chains explicitly verify SymphonyCrypto tests run to completion with no `[SKIP]` (CMake stages `SymphonyCrypto.dll` / `libsymphonycrypto.so`, no column-crypto test skip)
   - Linux ASan + UBSan
-  - gcovr coverage (produces `coverage.json` / `coverage.xml` / `coverage/index.html`; baseline only, no threshold yet)
-  - Build artifacts uploaded per chain (chain name + commit sha, 7-day retention)
-  - Doxygen API documentation and `docs/api_index.json` uploaded as docs artifact (7-day retention; can switch back to Pages deployment after enabling GitHub Pages in repo settings)
+  - gcovr coverage (produces `coverage.json` / `coverage.xml` / `coverage/index.html`); 50% total line coverage gate and 75% PR/push diff coverage gate (`diff-cover`)
+  - Static analysis (Linux): clang-tidy (`clang-analyzer-*` + `bugprone-*`) and cppcheck (error/warning) compared against `ci/baselines/*.json` to block only new serious findings; `scripts/check_versions.py` validates version and API index consistency
+  - Local `.githooks/pre-commit` formats staged C/C++ with clang-format only (`git config core.hooksPath .githooks`; no compilation or tests)
+  - Nightly (schedule / workflow_dispatch only, Linux): Mull mutation testing + libFuzzer/ASan fuzzing (`.sym` parser and parameter binding), no hard gate initially; no Windows/macOS mutation or fuzzing
+  - Build artifacts uploaded per chain (chain name + commit sha, 7-day retention); Doxygen API documentation and `docs/api_index.json` uploaded as docs artifact (7-day retention)
 - **API index**: `python scripts/gen_api_docs.py` generates `docs/api_index.json`; `python scripts/query_docs.py <name>` queries it
 
 ---
@@ -358,10 +360,10 @@ This project is paired with a dedicated specification repository, `SymphonySpec/
 | ----------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `00-INDEX.md`                 | Master index of the documentation system                                                              |
 | `01-STATE.md`                 | Single authoritative current state (version, architecture, modules, APIs, known issues)               |
-| `02-DECISIONS.md`             | Architecture Decision Records ADR-001 ~ ADR-013 (see also `docs/adr/` ADR-014 ~ ADR-016)               |
-| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-033                                                                |
-| `AI_SESSION_BOOTSTRAP.md`     | AI collaboration session rules BS-001 ~ BS-009 (including the BS-008 archiving procedure)             |
-| `plans/`                      | Implementation plans (defect remediation / test split / column crypto / encryption mode / SQL injection hardening / CI construction, 14 documents) |
+| `02-DECISIONS.md`             | Architecture Decision Records (including ADR-016/017; see also `docs/adr/` ADR-014/015)                 |
+| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-037                                                                |
+| `AI_SESSION_BOOTSTRAP.md`     | AI collaboration session rules BS-001 ~ BS-010 (including the BS-008 archiving procedure)              |
+| `plans/`                      | Implementation plans (defect remediation / test split / column crypto / encryption mode / SQL injection hardening / CI construction / quality gates, 15 documents) |
 | `log/`                        | Daily development logs (archived by date)                                                             |
 | `docs/archive/`               | Historical archived files                                                                             |
 

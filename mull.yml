@@ -1,0 +1,9 @@
+# 仅变异 src/ 自有代码（排除 3rdparty/、test/、tools/），初期 nightly 不设硬门槛。
+mutators:
+  - cxx_default
+includePaths:
+  - .*/src/.*
+excludePaths:
+  - .*/3rdparty/.*
+  - .*/test/.*
+  - .*/tools/.*

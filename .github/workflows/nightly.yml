@@ -1,0 +1,141 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mutation:
+    name: Linux / Mutation (Mull)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang 18, OpenSSL and Mull 0.40.0 (LLVM 18.1.3)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev clang-18 llvm-18 ninja-build curl
+          curl -fsSL --retry 3 -o /tmp/mull.deb \
+            https://github.com/mull-project/mull/releases/download/0.40.0/Mull-0.40.0-ubuntu-amd64-24.04.deb
+          curl -fsSL --retry 3 -o /tmp/mull-18.deb \
+            https://github.com/mull-project/mull/releases/download/0.40.0/Mull-18-0.40.0-LLVM-18.1.3-ubuntu-amd64-24.04.deb
+          sudo apt-get install -y /tmp/mull.deb /tmp/mull-18.deb
+          mull-runner --version
+          clang-18 --version
+      - name: Detect Mull plugin
+        run: |
+          MULL_PLUGIN=$(find /usr/lib /usr/local/lib -maxdepth 2 -name 'mull-ir-frontend-18*' 2>/dev/null | head -n1)
+          if [ -z "$MULL_PLUGIN" ]; then
+            echo "::error title=Mull plugin missing::mull-ir-frontend-18 not found"
+            exit 1
+          fi
+          echo "MULL_PLUGIN=$MULL_PLUGIN" >> "$GITHUB_ENV"
+          echo "Using Mull plugin: $MULL_PLUGIN"
+      - name: Configure with Mull instrumentation (src only)
+        env:
+          CC: clang-18
+          CXX: clang++-18
+          MULL_CONFIG: ${{ github.workspace }}/mull.yml
+        run: |
+          cmake -S . -B build-mutation -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_C_FLAGS="-O0 -g -grecord-command-line -fpass-plugin=${MULL_PLUGIN}" \
+            -DCMAKE_CXX_FLAGS="-O0 -g -grecord-command-line -fpass-plugin=${MULL_PLUGIN}" \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build build-mutation -j4 2>&1 | tee build-mutation.log
+      - name: Run Mull (initial nightly, no hard gate)
+        env:
+          MULL_CONFIG: ${{ github.workspace }}/mull.yml
+        run: |
+          mkdir -p mutation-report
+          TEST_BIN=$(find build-mutation/bin -type f -name test_23_encryption_layer | head -n1)
+          if [ -z "$TEST_BIN" ]; then
+            echo "::error title=Mull target missing::test_23_encryption_layer executable not found"
+            exit 1
+          fi
+          set -o pipefail
+          mull-runner \
+            --allow-surviving \
+            --workers 4 \
+            --timeout 5000 \
+            --ld-search-path "$(dirname "$TEST_BIN")" \
+            --reporters IDE \
+            --reporters SQLite \
+            --reporters Elements \
+            --reporters Sarif \
+            --report-dir mutation-report \
+            --report-name mutation \
+            "$TEST_BIN" 2>&1 | tee mull.log
+      - name: Upload mutation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-report-${{ github.run_id }}
+          path: |
+            mutation-report/
+            mull.log
+            build-mutation.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  fuzz:
+    name: Linux / Fuzz (libFuzzer + ASan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang, OpenSSL and Ninja
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev clang ninja-build
+      - name: Configure fuzz build
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S . -B build-fuzz -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DBUILD_FUZZERS=ON \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_KEYGEN=OFF \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+      - name: Build fuzz harnesses
+        run: |
+          set -o pipefail
+          cmake --build build-fuzz -j4 2>&1 | tee build-fuzz.log
+      - name: Run libFuzzer targets (60s each)
+        run: |
+          mkdir -p artifacts/fuzz corpus/fuzz_sidecar_open corpus/fuzz_query_params
+          SIDECAR_BIN=$(find build-fuzz/bin -type f -name fuzz_sidecar_open | head -n1)
+          QUERY_BIN=$(find build-fuzz/bin -type f -name fuzz_query_params | head -n1)
+          if [ -z "$SIDECAR_BIN" ] || [ -z "$QUERY_BIN" ]; then
+            echo "::error title=Fuzz targets missing::fuzz executables not found"
+            exit 1
+          fi
+          "$SIDECAR_BIN" -max_total_time=60 -print_final_stats=1 \
+            -artifact_prefix=artifacts/fuzz/ corpus/fuzz_sidecar_open
+          "$QUERY_BIN" -max_total_time=60 -print_final_stats=1 \
+            -artifact_prefix=artifacts/fuzz/ corpus/fuzz_query_params
+      - name: Upload fuzz corpus and crash artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ github.run_id }}
+          path: |
+            artifacts/fuzz/
+            build-fuzz.log
+          if-no-files-found: warn
+          retention-days: 14

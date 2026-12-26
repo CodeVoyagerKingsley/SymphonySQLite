@@ -1,0 +1,15 @@
+{
+  "tool": "cppcheck",
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-26T11:52:57Z",
+  "findings": [
+    {
+      "file": "test/test_09_write_perf.cpp",
+      "line": 54,
+      "col": 0,
+      "severity": "warning",
+      "check": "cppcheck:nullPointerOutOfMemory",
+      "message": "If memory allocation fails, then there is a possible null pointer dereference: sql"
+    }
+  ]
+}

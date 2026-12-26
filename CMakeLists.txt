@@ -69,6 +69,22 @@ endif()
 # ---------- 可选特性：列级加密（动态加载 SymphonyCrypto） ----------
 option(SYMPHONY_ENABLE_COL_CRYPTO "Enable column-level crypto via dynamic SymphonyCrypto" ON)
 
+# SymphonyCrypto 运行时库（主仓库内部预编译模块，测试不得 skip）：按平台 staging 到输出目录
+if(SYMPHONY_ENABLE_COL_CRYPTO)
+	if(WIN32)
+		set(SYMPHONY_CRYPTO_RUNTIME_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/SymphonyCrypto/windows/SymphonyCrypto.dll")
+		set(SYMPHONY_CRYPTO_RUNTIME_NAME "SymphonyCrypto.dll")
+	elseif(UNIX AND NOT APPLE)
+		set(SYMPHONY_CRYPTO_RUNTIME_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/SymphonyCrypto/linux/SymphonyCrypto.so")
+		set(SYMPHONY_CRYPTO_RUNTIME_NAME "libsymphonycrypto.so")
+	else()
+		message(FATAL_ERROR "SYMPHONY_ENABLE_COL_CRYPTO is only supported on Windows and Linux")
+	endif()
+	if(NOT EXISTS "${SYMPHONY_CRYPTO_RUNTIME_SOURCE}")
+		message(FATAL_ERROR "SymphonyCrypto runtime library not found: ${SYMPHONY_CRYPTO_RUNTIME_SOURCE}")
+	endif()
+endif()
+
 # ---------- 源文件 ----------
 set(LIB_SOURCES
 		# 你的封装层
@@ -101,6 +117,19 @@ endif()
 
 # 显式设置导出宏定义（确保 dllexport 生效，使用 target_compile_definitions）
 target_compile_definitions(${PROJECT_NAME} PRIVATE SymphonySQLite_EXPORTS)
+
+# 将 SymphonyCrypto 运行时库复制到共享库/测试可执行所在输出目录（$<TARGET_FILE_DIR> 处理多配置）
+if(SYMPHONY_ENABLE_COL_CRYPTO)
+	add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+					"${SYMPHONY_CRYPTO_RUNTIME_SOURCE}"
+					"$<TARGET_FILE_DIR:${PROJECT_NAME}>/${SYMPHONY_CRYPTO_RUNTIME_NAME}"
+			COMMENT "Staging SymphonyCrypto runtime library"
+	)
+	install(FILES "${SYMPHONY_CRYPTO_RUNTIME_SOURCE}"
+			DESTINATION bin
+			RENAME "${SYMPHONY_CRYPTO_RUNTIME_NAME}")
+endif()
 
 # ---------- 头文件路径 ----------
 target_include_directories(${PROJECT_NAME}
@@ -280,7 +309,10 @@ if(BUILD_TESTS)
 				${CMAKE_CURRENT_SOURCE_DIR}/src
 				${SQLITE3MC_ROOT}
 		)
-		target_compile_definitions(${tgt} PRIVATE SYMPHONYSQLITE_LIBRARY)
+		target_compile_definitions(${tgt} PRIVATE
+				SYMPHONYSQLITE_LIBRARY
+				SYMPHONY_EXPECTED_VERSION="${PROJECT_VERSION}"
+		)
 		if(MSVC)
 			target_compile_options(${tgt} PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
 			target_link_libraries(${tgt} PRIVATE
@@ -312,11 +344,12 @@ if(BUILD_TESTS)
 	)
 	target_compile_options(test_col_crypto PRIVATE -std=c11)
 	if(MSVC)
-		target_compile_options(test_col_crypto PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
+		target_compile_options(test_col_crypto PRIVATE ${SYM_MSVC_RUNTIME_OPTS} /UNDEBUG)
 		target_link_libraries(test_col_crypto PRIVATE
 				kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib bcrypt.lib
 		)
 	else()
+		target_compile_options(test_col_crypto PRIVATE -UNDEBUG)
 		if(UNIX)
 			target_link_libraries(test_col_crypto PRIVATE pthread dl)
 		elseif(MINGW)
@@ -461,6 +494,42 @@ if(BUILD_EXAMPLES)
 	set_target_properties(column_crypto_example PROPERTIES
 			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 	)
+endif()
+
+# ============================================================
+# Fuzz 目标（libFuzzer + ASan，仅 nightly/手动工作流启用）
+# ============================================================
+option(BUILD_FUZZERS "Build libFuzzer harnesses (fuzz/)" OFF)
+if(BUILD_FUZZERS)
+	if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+		message(FATAL_ERROR "BUILD_FUZZERS requires Clang (libFuzzer)")
+	endif()
+	target_compile_options(${PROJECT_NAME} PRIVATE
+			-fsanitize=fuzzer-no-link,address
+			-fno-omit-frame-pointer
+			-g
+	)
+	target_link_options(${PROJECT_NAME} PRIVATE -fsanitize=fuzzer-no-link,address)
+	foreach(fuzz_target fuzz_sidecar_open fuzz_query_params)
+		add_executable(${fuzz_target} fuzz/${fuzz_target}.cpp)
+		target_link_libraries(${fuzz_target} PRIVATE ${PROJECT_NAME})
+		target_include_directories(${fuzz_target} PRIVATE
+				${CMAKE_CURRENT_SOURCE_DIR}/include
+				${CMAKE_CURRENT_BINARY_DIR}/include
+		)
+		target_compile_options(${fuzz_target} PRIVATE
+				-fsanitize=fuzzer,address
+				-fno-omit-frame-pointer
+				-g
+		)
+		target_link_options(${fuzz_target} PRIVATE -fsanitize=fuzzer,address)
+		if(UNIX)
+			target_link_libraries(${fuzz_target} PRIVATE pthread dl)
+		endif()
+		set_target_properties(${fuzz_target} PROPERTIES
+				RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+		)
+	endforeach()
 endif()
 
 # ============================================================

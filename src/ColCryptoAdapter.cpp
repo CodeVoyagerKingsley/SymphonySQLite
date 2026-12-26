@@ -79,7 +79,7 @@ static int version_satisfies(const char* version, const char* min_version) {
     return 1; // 相等也满足
 }
 
-// 内部：查找 SymphonyCrypto.dll 路径
+// 内部：查找 SymphonyCrypto 运行时库路径
 static const char* locate_symphony_crypto_dll(void) {
     // 1. 环境变量
     const char* env_path = getenv("SYMPHONY_CRYPTO_DLL_PATH");
@@ -95,19 +95,26 @@ static const char* locate_symphony_crypto_dll(void) {
             return path;
         }
     #else
-        // Linux: 尝试 /proc/self/exe
+        // Linux: 尝试 /proc/self/exe；兼容 staged 名称与预编译库原始命名
         ssize_t len = readlink("/proc/self/exe", path, sizeof(path) - 1);
         if (len > 0) {
             path[len] = '\0';
             char* last_slash = strrchr(path, '/');
             if (last_slash) {
-                strcpy(last_slash + 1, "libsymphonycrypto.so");
-                return path;
+                static const char* const candidates[] = {
+                    "libsymphonycrypto.so",
+                    "SymphonyCrypto.so",
+                    "SymphonyCrypto.so.2"
+                };
+                for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+                    STRCPY(last_slash + 1, candidates[i]);
+                    if (access(path, R_OK) == 0) return path;
+                }
             }
         }
     #endif
     
-    // 3. 默认名称（依赖 PATH）
+    // 3. 默认名称（依赖动态库搜索路径）
     #ifdef _WIN32
         return "SymphonyCrypto.dll";
     #else

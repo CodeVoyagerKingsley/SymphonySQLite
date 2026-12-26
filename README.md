@@ -14,7 +14,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 
 - **双层加密体系**
   - 整库加密：AES-256-CBC 页级透明加密（sqlite3mc 引擎），RSA-4096(OAEP-SHA256) 封装 AES 数据密钥
-  - 列级加密：AES-256-GCM + HMAC-SHA256，运行时动态加载 SymphonyCrypto.dll（要求 ≥ 2.0.0），编译期零静态依赖
+  - 列级加密：AES-256-GCM + HMAC-SHA256，运行时动态加载 SymphonyCrypto 运行时库（Windows `SymphonyCrypto.dll` / Linux `libsymphonycrypto.so`，要求 ≥ 2.0.0），CMake 自动 staging 到输出目录，编译期零静态依赖
 - **四种密钥模式（keyMode 0-3）**：明文密钥 / 本地 PEM / 内置密钥对 / 外部 PEM
 - **主密码双层密钥架构（keyMode=4，ADR-014）**：PBKDF2-HMAC-SHA512(password, salt16) → KEK，独立随机生成 DEK_mc（整库）与 DEK_sym（列级），AES-256-GCM 包装、分离存储于 `.sym` v2；改密仅重包装 DEK（WRAP_ONLY，数据页不动）；支持 DEK_sym 版本轮换（FULL_ROTATE）
 - **锁定/解锁机制 API**：`sym_db_lock()` / `sym_db_unlock()`（清零内存 KEK/DEK 并关闭连接，无内置计时器，调用时机由上层决定）、`sym_secure_memcmp()`、`sym_lock_memory()`
@@ -88,7 +88,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 | **AsyncWriteQueue** | 异步写入队列，非阻塞提交任务，后台 Writer 线程批量执行       |
 | **BufferPool**      | 条目缓冲池，累积 SQL 语句达到阈值后批量提交，减少事务开销     |
 | **加密引擎**        | AES-256 透明加密 + RSA-4096 非对称密钥管理                   |
-| **列级加密**         | ColCryptoAdapter 动态加载 SymphonyCrypto.dll，AES-256-GCM + HMAC-SHA256 |
+| **列级加密**         | ColCryptoAdapter 动态加载 SymphonyCrypto 运行时库（Windows `SymphonyCrypto.dll` / Linux `libsymphonycrypto.so`），AES-256-GCM + HMAC-SHA256 |
 | **SIMD 加速**       | 利用 SSE4.2 / AVX2 加速内存复制和 Hex 编码                   |
 | **Schema 管理**     | 内置 `_sym_schema_version` 版本管理，支持用户自定义扩展      |
 
@@ -121,7 +121,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - C++20 兼容编译器（MSVC 2022 / GCC 10+ / Clang 10+）
 - OpenSSL 3.x
 - sqlite3mc（SQLite 3.53.1 内核，已包含在 `3rdparty/` 中，无需额外下载）
-- SymphonyCrypto.dll（可选，仅列级加密需要，运行时动态加载）
+- SymphonyCrypto 运行时库（仓库内置预编译模块 `3rdparty/SymphonyCrypto/`，仅列级加密需要，运行时动态加载；CMake 自动复制到输出目录）
 
 ### 方式一：使用 CMake 集成（推荐）
 
@@ -338,14 +338,16 @@ sym_db_create_builtin("mydata.db", &db);
 ## 测试与 CI
 
 - **测试**：24 个独立功能测试可执行（`test_01` ~ `test_24`）+ 汇总入口 `SymphonySQLiteTests` + 9 项列加密测试 + 4 项冒烟测试（`smoke_01_open_close` ~ `smoke_04_transaction_rollback`），`ctest -C Debug -j4` 共 30 项全部通过（66 + 9 + 8 = 83 断言）
-- **CTest 分层**：标签 `smoke`（4 项，TIMEOUT 30s）/ `col_crypto`（1 项）/ `full`（24 个独立测试 + 汇总，TIMEOUT 60/180s）；`ctest -L smoke` 用于快速主干验证（独立 `.github/workflows/smoke.yml`，Linux GCC + Windows MinGW64）
+- **CTest 分层**：标签 `smoke`（4 项，TIMEOUT 30s）/ `col_crypto`（1 项）/ `full`（24 个独立测试 + 汇总，TIMEOUT 300/420s）；`ctest -L smoke` 用于快速主干验证（独立 `.github/workflows/smoke.yml`，Linux GCC + Windows MinGW64）
 - **并行隔离**：每个独立测试通过 `SYMPHONY_TEST_DIR` 使用专属输出目录，支持 `ctest -j4` 无冲突并行
-- **CI**（`.github/workflows/ci.yml` + `.github/workflows/smoke.yml`）：
-  - Linux / GCC（启用 ccache）、Windows / MinGW64 与 Windows / MSVC 2022 构建并行测试（`ctest -j4`）
+- **CI**（`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`）：
+  - Linux / GCC（启用 ccache）、Windows / MinGW64 与 Windows / MSVC 2022 构建并行测试（`ctest -j4`）；三平台显式校验 SymphonyCrypto 测试完整执行且无 `[SKIP]`（CMake 自动 staging `SymphonyCrypto.dll` / `libsymphonycrypto.so`，列加密测试不跳过）
   - Linux ASan + UBSan 动态检测
-  - gcovr 覆盖率（产出 `coverage.json` / `coverage.xml` / `coverage/index.html`，初期只记录基线不设阈值）
-  - 构建产物 artifact 上传（链名 + commit sha，保留 7 天）
-  - Doxygen API 文档与 `docs/api_index.json` 打包为 docs artifact（保留 7 天；仓库启用 GitHub Pages 后可改回自动部署）
+  - gcovr 覆盖率（产出 `coverage.json` / `coverage.xml` / `coverage/index.html`）；总行覆盖率门槛 50%，PR/push 增量覆盖率门槛 75%（`diff-cover`）
+  - 静态分析（Linux）：clang-tidy（`clang-analyzer-*` + `bugprone-*`）与 cppcheck（error/warning）按 `ci/baselines/*.json` baseline 拦截新增严重问题；`scripts/check_versions.py` 校验版本与 API 索引一致性
+  - 本地 `.githooks/pre-commit` 仅对 staged C/C++ 执行 clang-format（安装：`git config core.hooksPath .githooks`；不编译不测试）
+  - Nightly（仅 schedule / workflow_dispatch，Linux）：Mull 变异测试 + libFuzzer/ASan fuzz（`.sym` 解析与参数绑定），初期不设硬门槛；不含 Windows/macOS 变异/fuzz
+  - 构建产物 artifact 上传（链名 + commit sha，保留 7 天）；Doxygen API 文档与 `docs/api_index.json` 打包为 docs artifact（保留 7 天）
 - **API 索引**：`python scripts/gen_api_docs.py` 生成 `docs/api_index.json`，`python scripts/query_docs.py <名称>` 查询
 
 ---
@@ -358,10 +360,10 @@ sym_db_create_builtin("mydata.db", &db);
 | ------------------------------- | ---------------------------------------------------------- |
 | `00-INDEX.md`                   | 文档体系总索引                                             |
 | `01-STATE.md`                   | 唯一权威现状（版本、架构、模块、API、已知问题）            |
-| `02-DECISIONS.md`               | 架构决策记录 ADR-001 ~ ADR-013（另见 `docs/adr/` ADR-014 ~ ADR-016） |
-| `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-033                       |
-| `AI_SESSION_BOOTSTRAP.md`       | AI 协作会话规则 BS-001 ~ BS-009（含 BS-008 归档流程）      |
-| `plans/`                        | 实施计划（缺陷治理 / 测试拆分 / 列级加密 / 加密模式 / SQL 注入加固 / CI 建设等 14 份） |
+| `02-DECISIONS.md`               | 架构决策记录（含 ADR-016/017，另见 `docs/adr/` ADR-014/015） |
+| `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-037                       |
+| `AI_SESSION_BOOTSTRAP.md`       | AI 协作会话规则 BS-001 ~ BS-010（含 BS-008 归档流程）      |
+| `plans/`                        | 实施计划（缺陷治理 / 测试拆分 / 列级加密 / 加密模式 / SQL 注入加固 / CI 建设 / 质量门禁等 15 份） |
 | `log/`                          | 每日开发流水账（按日期归档）                               |
 | `docs/archive/`                 | 历史归档文件                                               |
 

@@ -46,6 +46,17 @@ jobs:
         run: |
           set -o pipefail
           ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | tee ctest.log
+      - name: Verify SymphonyCrypto tests ran without skip
+        run: |
+          test -f build/bin/Release/libsymphonycrypto.so
+          set -o pipefail
+          ctest --test-dir build -C Release -R "^(test_col_crypto|test_23_encryption_layer)$" -V --output-on-failure 2>&1 | tee crypto-tests.log
+          if grep -E "\[SKIP\]|skipping column crypto tests" crypto-tests.log; then
+            echo "::error title=SymphonyCrypto skip detected::Required column crypto tests were skipped"
+            exit 1
+          fi
+          grep -q "\[PASS\]" crypto-tests.log
+          grep -q "passed=[1-9].*failed=0" crypto-tests.log
       - name: Report test errors
         if: failure()
         run: |
@@ -103,6 +114,17 @@ jobs:
         run: |
           set -o pipefail
           ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | tee ctest.log
+      - name: Verify SymphonyCrypto tests ran without skip
+        run: |
+          test -f build/bin/Release/SymphonyCrypto.dll
+          set -o pipefail
+          ctest --test-dir build -C Release -R "^(test_col_crypto|test_23_encryption_layer)$" -V --output-on-failure 2>&1 | tee crypto-tests.log
+          if grep -E "\[SKIP\]|skipping column crypto tests" crypto-tests.log; then
+            echo "::error title=SymphonyCrypto skip detected::Required column crypto tests were skipped"
+            exit 1
+          fi
+          grep -q "\[PASS\]" crypto-tests.log
+          grep -q "passed=[1-9].*failed=0" crypto-tests.log
       - name: Report test errors
         if: failure()
         run: |
@@ -172,6 +194,23 @@ jobs:
         run: |
           ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | Tee-Object -FilePath ctest.log
           exit $LASTEXITCODE
+      - name: Verify SymphonyCrypto tests ran without skip
+        shell: pwsh
+        run: |
+          if (-not (Test-Path build\bin\Release\SymphonyCrypto.dll)) {
+            Write-Host "::error title=SymphonyCrypto missing::build/bin/Release/SymphonyCrypto.dll not staged"
+            exit 1
+          }
+          ctest --test-dir build -C Release -R "^(test_col_crypto|test_23_encryption_layer)$" -V --output-on-failure 2>&1 | Tee-Object -FilePath crypto-tests.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Select-String -Path crypto-tests.log -Pattern '\[SKIP\]','skipping column crypto tests' -Quiet) {
+            Write-Host "::error title=SymphonyCrypto skip detected::Required column crypto tests were skipped"
+            exit 1
+          }
+          if (-not (Select-String -Path crypto-tests.log -Pattern '\[PASS\]' -Quiet)) {
+            Write-Host "::error title=SymphonyCrypto tests missing::No [PASS] output found"
+            exit 1
+          }
       - name: Report test errors
         if: failure()
         shell: pwsh
@@ -239,10 +278,15 @@ jobs:
   coverage:
     name: Linux / Coverage (gcovr)
     runs-on: ubuntu-latest
+    env:
+      COVERAGE_MIN_LINE: "50"
+      DIFF_COVER_MIN: "75"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev gcovr
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev gcovr diff-cover
       - name: Configure (--coverage)
         run: >-
           cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug
@@ -292,19 +336,93 @@ jobs:
             --html-details coverage/index.html \
             --print-summary | tee gcovr-summary.txt
           {
-            echo "## Coverage baseline (no threshold)"
+            echo "## Coverage gate"
+            echo "- Total line coverage minimum: ${COVERAGE_MIN_LINE}%"
+            echo "- Diff coverage minimum: ${DIFF_COVER_MIN}%"
             echo '```'
             cat gcovr-summary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Check total line coverage threshold
+        run: python3 scripts/check_coverage.py --summary gcovr-summary.txt --min-line "$COVERAGE_MIN_LINE"
+      - name: Check PR/push diff coverage
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="$BASE_SHA"
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            base="$(git rev-parse HEAD~1 2>/dev/null || true)"
+          fi
+          if [ -n "$base" ]; then
+            git diff --unified=0 "$base"...HEAD -- src include > diff.patch || true
+          else
+            : > diff.patch
+          fi
+          if [ -s diff.patch ]; then
+            diff-cover coverage.xml --diff-file diff.patch \
+              --html-report diff-coverage.html \
+              --fail-under "$DIFF_COVER_MIN"
+          else
+            echo "[INFO] no src/include diff detected; diff coverage gate skipped"
+          fi
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: coverage-${{ github.sha }}
           path: |
             coverage.json
             coverage.xml
             coverage/
+            gcovr-summary.txt
+            diff.patch
+            diff-coverage.html
+          if-no-files-found: warn
           retention-days: 7
+
+  static-analysis:
+    name: Linux / Static Analysis (clang-tidy + cppcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev clang-tidy cppcheck
+      - name: Version consistency
+        run: python3 scripts/check_versions.py
+      - name: Configure (compile_commands.json)
+        run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DBUILD_KEYGEN=OFF
+      - name: Run cppcheck (error/warning only)
+        run: |
+          cppcheck --enable=warning --inline-suppr --quiet -j4 \
+            --suppress=missingIncludeSystem --suppress=missingInclude \
+            -DSYM_SINGLE_TEST_FUNC=run_single_test \
+            -DSYM_SINGLE_TEST_NAME='"single"' \
+            --xml --xml-version=2 --output-file=cppcheck.xml \
+            -I include -I src -I build/include \
+            -I 3rdparty/sqlite3mc -I 3rdparty/concurrentqueue \
+            src include test tools
+      - name: Check cppcheck against baseline
+        run: python3 scripts/check_static_analysis.py --tool cppcheck --input cppcheck.xml --baseline ci/baselines/cppcheck.json
+      - name: Run clang-tidy on changed C/C++ files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="$BASE_SHA"
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            base="$(git rev-parse HEAD~1 2>/dev/null || true)"
+          fi
+          if [ -n "$base" ]; then
+            python3 scripts/run_clang_tidy.py --build-dir build --changed-from "$base" --output clang-tidy.log
+          else
+            echo "[INFO] no base commit; clang-tidy diff check skipped"
+            : > clang-tidy.log
+          fi
+      - name: Check clang-tidy against baseline
+        run: python3 scripts/check_static_analysis.py --tool clang-tidy --input clang-tidy.log --baseline ci/baselines/clang-tidy.json
 
   docs:
     name: Doxygen HTML / API Index
@@ -329,6 +447,8 @@ jobs:
           command -v clang-extdef-mapping
       - name: Generate API index and HTML
         run: python3 scripts/gen_api_docs.py && doxygen Doxyfile
+      - name: Check version consistency and API index
+        run: python3 scripts/check_versions.py
       - uses: actions/upload-artifact@v4
         with:
           name: symphonysqlite-docs-${{ github.sha }}

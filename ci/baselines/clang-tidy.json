@@ -1,0 +1,375 @@
+{
+  "tool": "clang-tidy",
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-26T11:52:57Z",
+  "findings": [
+    {
+      "file": "src/ColCryptoAdapter.cpp",
+      "line": 72,
+      "col": 5,
+      "severity": "warning",
+      "check": "bugprone-unchecked-string-to-number-conversion",
+      "message": "'sscanf' used to convert a string to an integer value, but function will not report conversion errors; consider using 'strtol' instead"
+    },
+    {
+      "file": "src/ColCryptoAdapter.cpp",
+      "line": 73,
+      "col": 5,
+      "severity": "warning",
+      "check": "bugprone-unchecked-string-to-number-conversion",
+      "message": "'sscanf' used to convert a string to an integer value, but function will not report conversion errors; consider using 'strtol' instead"
+    },
+    {
+      "file": "src/ColCryptoAdapter.cpp",
+      "line": 94,
+      "col": 13,
+      "severity": "warning",
+      "check": "clang-analyzer-security.insecureAPI.strcpy",
+      "message": "Call to function 'strcpy' is insecure as it does not provide bounding of the memory buffer. Replace unbounded copy functions with analogous functions that support length arguments such as 'strlcpy'. CWE-119"
+    },
+    {
+      "file": "src/InternalUtils.cpp",
+      "line": 123,
+      "col": 50,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/InternalUtils.cpp",
+      "line": 124,
+      "col": 49,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 65,
+      "col": 20,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 250,
+      "col": 5,
+      "severity": "warning",
+      "check": "clang-analyzer-unix.Stream",
+      "message": "File position of the stream might be 'indeterminate' after a failed operation. Can cause undefined behavior"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 250,
+      "col": 5,
+      "severity": "warning",
+      "check": "clang-analyzer-unix.Stream",
+      "message": "Read function called when stream is in EOF state. Function has no effect"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 257,
+      "col": 18,
+      "severity": "warning",
+      "check": "clang-analyzer-unix.Stream",
+      "message": "File position of the stream might be 'indeterminate' after a failed operation. Can cause undefined behavior"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 257,
+      "col": 18,
+      "severity": "warning",
+      "check": "clang-analyzer-unix.Stream",
+      "message": "Read function called when stream is in EOF state. Function has no effect"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1427,
+      "col": 5,
+      "severity": "warning",
+      "check": "clang-analyzer-security.insecureAPI.strcpy",
+      "message": "Call to function 'strcpy' is insecure as it does not provide bounding of the memory buffer. Replace unbounded copy functions with analogous functions that support length arguments such as 'strlcpy'. CWE-119"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1478,
+      "col": 5,
+      "severity": "warning",
+      "check": "clang-analyzer-security.insecureAPI.strcpy",
+      "message": "Call to function 'strcpy' is insecure as it does not provide bounding of the memory buffer. Replace unbounded copy functions with analogous functions that support length arguments such as 'strlcpy'. CWE-119"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1607,
+      "col": 32,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1608,
+      "col": 28,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1608,
+      "col": 34,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1612,
+      "col": 30,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1612,
+      "col": 39,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1819,
+      "col": 33,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1820,
+      "col": 35,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1820,
+      "col": 40,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1821,
+      "col": 35,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1821,
+      "col": 41,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1822,
+      "col": 35,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1822,
+      "col": 41,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1826,
+      "col": 50,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1827,
+      "col": 32,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1827,
+      "col": 58,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 2218,
+      "col": 5,
+      "severity": "warning",
+      "check": "bugprone-unhandled-code-paths",
+      "message": "potential uncovered code path; add a default label"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 3015,
+      "col": 17,
+      "severity": "warning",
+      "check": "clang-analyzer-unix.Stream",
+      "message": "File position of the stream might be 'indeterminate' after a failed operation. Can cause undefined behavior"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 3015,
+      "col": 17,
+      "severity": "warning",
+      "check": "clang-analyzer-unix.Stream",
+      "message": "Read function called when stream is in EOF state. Function has no effect"
+    },
+    {
+      "file": "src/builtin_keys_loader.h",
+      "line": 19,
+      "col": 45,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "src/builtin_keys_loader.h",
+      "line": 28,
+      "col": 44,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "test/test_16_external_pem.cpp",
+      "line": 414,
+      "col": 53,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "test/test_16_external_pem.cpp",
+      "line": 416,
+      "col": 55,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "test/test_19_encrypt_mode.cpp",
+      "line": 36,
+      "col": 21,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "test/test_23_encryption_layer.cpp",
+      "line": 359,
+      "col": 18,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "test/test_24_cross_consistency.cpp",
+      "line": 38,
+      "col": 41,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "test/test_24_cross_consistency.cpp",
+      "line": 39,
+      "col": 40,
+      "severity": "warning",
+      "check": "bugprone-signed-bitwise",
+      "message": "use of a signed integer operand with a binary bitwise operator"
+    },
+    {
+      "file": "test/test_col_crypto.c",
+      "line": 52,
+      "col": 12,
+      "severity": "warning",
+      "check": "clang-analyzer-unix.cstring.NullArg",
+      "message": "Null pointer passed as 1st argument to string comparison function"
+    },
+    {
+      "file": "test/test_col_crypto.c",
+      "line": 75,
+      "col": 12,
+      "severity": "warning",
+      "check": "clang-analyzer-unix.cstring.NullArg",
+      "message": "Null pointer passed as 1st argument to string length function"
+    },
+    {
+      "file": "test/test_col_crypto.c",
+      "line": 80,
+      "col": 12,
+      "severity": "warning",
+      "check": "clang-analyzer-unix.cstring.NullArg",
+      "message": "Null pointer passed as 2nd argument to string comparison function"
+    },
+    {
+      "file": "test/test_col_crypto.c",
+      "line": 86,
+      "col": 12,
+      "severity": "warning",
+      "check": "clang-analyzer-unix.cstring.NullArg",
+      "message": "Null pointer passed as 2nd argument to string comparison function"
+    },
+    {
+      "file": "test/test_col_crypto.c",
+      "line": 104,
+      "col": 17,
+      "severity": "warning",
+      "check": "clang-analyzer-deadcode.DeadStores",
+      "message": "Value stored to 'plaintext' during its initialization is never read"
+    },
+    {
+      "file": "test/test_col_crypto.c",
+      "line": 110,
+      "col": 12,
+      "severity": "warning",
+      "check": "clang-analyzer-unix.cstring.NullArg",
+      "message": "Null pointer passed as 1st argument to string comparison function"
+    },
+    {
+      "file": "test/test_col_crypto.c",
+      "line": 110,
+      "col": 12,
+      "severity": "warning",
+      "check": "clang-analyzer-unix.cstring.NullArg",
+      "message": "Null pointer passed as 2nd argument to string comparison function"
+    },
+    {
+      "file": "test/test_smoke.cpp",
+      "line": 58,
+      "col": 41,
+      "severity": "warning",
+      "check": "bugprone-unchecked-string-to-number-conversion",
+      "message": "'atoi' used to convert a string to an integer value, but function will not report conversion errors; consider using 'strtol' instead"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+---
+# SymphonySQLite clang-tidy 配置：只启用 clang-analyzer 核心与 bugprone 正确性检查
+# CI 使用 scripts/check_static_analysis.py 与 ci/baselines/clang-tidy.json 对比，只拦截新增的严重问题
+Checks: >
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  -bugprone-branch-clone,
+  -bugprone-casting-through-void,
+  -bugprone-chained-comparison,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-macro-parentheses,
+  -bugprone-macro-repeated-side-effects,
+  -bugprone-misplaced-widening-cast,
+  -bugprone-narrowing-conversions,
+  -bugprone-reserved-identifier,
+  -bugprone-signed-char-misuse,
+  -bugprone-string-constructor,
+  -bugprone-switch-missing-default-case,
+  -bugprone-unused-return-value,
+  -bugprone-unsafe-functions
+WarningsAsErrors: ''
+HeaderFilterRegex: '(^|/)(include|src|test)/'
+FormatStyle: file
+UseColor: false
+SystemHeaders: false

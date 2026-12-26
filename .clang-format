@@ -1,0 +1,15 @@
+---
+# SymphonySQLite 本地 pre-commit 格式化配置（仅格式化 staged C/C++ 文件）
+BasedOnStyle: LLVM
+Language: Cpp
+Standard: c++20
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 120
+BreakBeforeBraces: Attach
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
+PointerAlignment: Right
+SortIncludes: false
+SpaceBeforeParens: ControlStatements
