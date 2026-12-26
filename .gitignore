@@ -196,3 +196,7 @@ conanbuildinfo.*
 !3rdparty/SymphonyCrypto/linux/
 !3rdparty/SymphonyCrypto/linux/*.so
 !3rdparty/SymphonyCrypto/linux/*.so.*
+
+# Python
+__pycache__/
+*.py[cod]
