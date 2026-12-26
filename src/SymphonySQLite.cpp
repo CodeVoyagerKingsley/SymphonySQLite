@@ -2,6 +2,10 @@
 // Created by Kingsley on 2026/5/10.
 //
 
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "SymphonySQLite.h"
 #include "builtin_keys.h"
 #include "AsyncQueue.h"

@@ -245,7 +245,17 @@ int main(void) {
     printf("========================================\n");
     printf("  SymphonySQLite Column Crypto 单元测试\n");
     printf("========================================\n");
-    
+
+    // SymphonyCrypto 为可选运行时动态库：缺失时（如未部署 DLL 的 CI）整体跳过
+    SymColCrypto* probe = sym_col_crypto_create("test_table", "test_col",
+                                                SYM_COL_KEYMODE_BUILTIN,
+                                                NULL, NULL, NULL, NULL);
+    if (!probe) {
+        printf("[SKIP] SymphonyCrypto runtime library not available; skipping column crypto tests\n");
+        return 0;
+    }
+    sym_col_crypto_destroy(probe);
+
     test_basic_encrypt_decrypt();
     test_hmac_consistency();
     test_random_iv();

@@ -31,7 +31,17 @@ jobs:
           -DCMAKE_C_COMPILER_LAUNCHER=ccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
-        run: cmake --build build -j4
+        run: |
+          set -o pipefail
+          cmake --build build -j4 2>&1 | tee build.log
+      - name: Report build errors
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped" build.log | head -n 10 | while IFS= read -r line; do
+              echo "::error title=Build failure::${line//'%'/'%25'}"
+            done
+          fi
       - name: Parallel tests (ctest -j4)
         run: ctest --test-dir build -C Release -j4 --output-on-failure
       - name: Stage build artifacts
@@ -63,9 +73,22 @@ jobs:
             mingw-w64-x86_64-ninja
             mingw-w64-x86_64-openssl
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: |
+          OPENSSL_ROOT="$(cygpath -m "$(dirname "$(dirname "$(command -v gcc)")")")"
+          echo "OpenSSL root: $OPENSSL_ROOT"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT"
       - name: Build
-        run: cmake --build build -j4
+        run: |
+          set -o pipefail
+          cmake --build build -j4 2>&1 | tee build.log
+      - name: Report build errors
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped" build.log | head -n 10 | while IFS= read -r line; do
+              echo "::error title=Build failure::${line//'%'/'%25'}"
+            done
+          fi
       - name: Parallel tests (ctest -j4)
         run: ctest --test-dir build -C Release -j4 --output-on-failure
       - name: Stage build artifacts
@@ -84,16 +107,45 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install OpenSSL
-        run: choco install openssl -y --no-progress
+      - name: Locate OpenSSL
+        id: openssl
+        shell: pwsh
+        run: |
+          $roots = @(
+            "C:\Program Files\OpenSSL",
+            "C:\Program Files\OpenSSL-Win64",
+            "C:\OpenSSL-Win64"
+          )
+          $root = $roots | Where-Object { Test-Path (Join-Path $_ "include\openssl\evp.h") } | Select-Object -First 1
+          if (-not $root) {
+            choco install openssl -y --no-progress
+            $extra = Get-ChildItem "C:\Program Files" -Directory -Filter "OpenSSL*" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+            $root = @($roots + $extra) | Select-Object -Unique | Where-Object { Test-Path (Join-Path $_ "include\openssl\evp.h") } | Select-Object -First 1
+          }
+          if (-not $root) { throw "OpenSSL root with include/openssl/evp.h not found" }
+          Write-Host "Using OpenSSL root: $root"
+          "root=$root" >> $env:GITHUB_OUTPUT
       - name: Configure
         run: >-
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          -DOPENSSL_ROOT_DIR="C:/Program Files/OpenSSL"
+          -DOPENSSL_ROOT_DIR="${{ steps.openssl.outputs.root }}"
           -DOPENSSL_USE_STATIC_LIBS=FALSE
           -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL
       - name: Build
-        run: cmake --build build --config Release -j4
+        shell: pwsh
+        run: |
+          cmake --build build --config Release -j4 2>&1 | Tee-Object -FilePath build.log
+          exit $LASTEXITCODE
+      - name: Report build errors
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path build.log) {
+            Get-Content build.log | Select-String -Pattern 'error|fatal|LNK[0-9]+' | Select-Object -First 10 | ForEach-Object {
+              $line = $_.Line -replace '%','%25'
+              Write-Host "::error title=Build failure::$line"
+            }
+          }
       - name: Parallel tests (ctest -j4)
         run: ctest --test-dir build -C Release -j4 --output-on-failure
       - name: Stage build artifacts
@@ -126,7 +178,17 @@ jobs:
           -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
           -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
       - name: Build
-        run: cmake --build build-san -j4
+        run: |
+          set -o pipefail
+          cmake --build build-san -j4 2>&1 | tee build.log
+      - name: Report build errors
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped" build.log | head -n 10 | while IFS= read -r line; do
+              echo "::error title=Build failure::${line//'%'/'%25'}"
+            done
+          fi
       - name: Parallel tests under sanitizers
         run: ctest --test-dir build-san -C Debug -j4 --output-on-failure
 
@@ -136,7 +198,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev python3-pip && pip install gcovr
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev gcovr
       - name: Configure (--coverage)
         run: >-
           cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug
@@ -145,7 +207,17 @@ jobs:
           -DCMAKE_EXE_LINKER_FLAGS="--coverage"
           -DCMAKE_SHARED_LINKER_FLAGS="--coverage"
       - name: Build
-        run: cmake --build build-cov -j4
+        run: |
+          set -o pipefail
+          cmake --build build-cov -j4 2>&1 | tee build.log
+      - name: Report build errors
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped" build.log | head -n 10 | while IFS= read -r line; do
+              echo "::error title=Build failure::${line//'%'/'%25'}"
+            done
+          fi
       - name: Tests
         run: ctest --test-dir build-cov -C Debug -j4 --output-on-failure
       - name: Detect gcov executable
@@ -192,8 +264,22 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install Doxygen
-        run: sudo apt-get update && sudo apt-get install -y doxygen graphviz
+      - name: Install Doxygen, clang tools and OpenSSL headers
+        run: sudo apt-get update && sudo apt-get install -y doxygen graphviz libssl-dev clang clang-tools
+      - name: Configure (compile_commands.json for API index)
+        run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          -DBUILD_TESTS=OFF -DBUILD_KEYGEN=OFF
+      - name: Ensure clang-extdef-mapping is on PATH
+        run: |
+          if ! command -v clang-extdef-mapping >/dev/null 2>&1; then
+            candidate=$(ls /usr/bin/clang-extdef-mapping-* /usr/lib/llvm-*/bin/clang-extdef-mapping 2>/dev/null | head -n1 || true)
+            if [ -n "$candidate" ]; then
+              sudo ln -sf "$candidate" /usr/local/bin/clang-extdef-mapping
+            fi
+          fi
+          command -v clang-extdef-mapping
       - name: Generate API index and HTML
         run: python3 scripts/gen_api_docs.py && doxygen Doxyfile
       - uses: actions/configure-pages@v5

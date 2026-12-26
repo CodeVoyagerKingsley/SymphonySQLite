@@ -44,11 +44,28 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libssl-dev ninja-build
       - name: Record toolchain versions
         run: gcc --version && cmake --version && ninja --version
-      - name: Configure (smoke only)
+      - name: Configure (smoke only, Windows)
+        if: runner.os == 'Windows'
+        run: |
+          OPENSSL_ROOT="$(cygpath -m "$(dirname "$(dirname "$(command -v gcc)")")")"
+          echo "OpenSSL root: $OPENSSL_ROOT"
+          cmake -S . -B build-smoke -G Ninja -DCMAKE_BUILD_TYPE=Release -DSYMPHONY_BUILD_FULL_TESTS=OFF -DBUILD_KEYGEN=OFF -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT"
+      - name: Configure (smoke only, Linux)
+        if: runner.os == 'Linux'
         run: >-
           cmake -S . -B build-smoke -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DSYMPHONY_BUILD_FULL_TESTS=OFF -DBUILD_KEYGEN=OFF
       - name: Build
-        run: cmake --build build-smoke -j4
+        run: |
+          set -o pipefail
+          cmake --build build-smoke -j4 2>&1 | tee build.log
+      - name: Report build errors
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped" build.log | head -n 10 | while IFS= read -r line; do
+              echo "::error title=Build failure::${line//'%'/'%25'}"
+            done
+          fi
       - name: Run smoke tests (ctest -L smoke)
         run: ctest --test-dir build-smoke -C Release -L smoke -j4 --output-on-failure

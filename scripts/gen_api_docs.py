@@ -38,6 +38,22 @@ def is_internal(name: str) -> bool:
             return True
     return False
 
+def find_clang_extdef_mapping() -> str:
+    """查找 clang-extdef-mapping（兼容 Ubuntu 的版本化二进制名）。"""
+    import glob
+    import shutil
+
+    exe = shutil.which("clang-extdef-mapping")
+    if exe:
+        return exe
+    candidates = sorted(
+        glob.glob("/usr/bin/clang-extdef-mapping-*")
+        + glob.glob("/usr/lib/llvm-*/bin/clang-extdef-mapping")
+        + glob.glob("/usr/lib/llvm-*/bin/clang-extdef-mapping-*")
+    )
+    return candidates[0] if candidates else "clang-extdef-mapping"
+
+
 def main() -> int:
     if not (BUILD_DIR / "compile_commands.json").exists():
         print(f"[ERROR] Missing {BUILD_DIR}/compile_commands.json")
@@ -53,9 +69,10 @@ def main() -> int:
     functions = []
     structs = []
     seen = set()
+    extdef_mapping = find_clang_extdef_mapping()
     for src in SRC_FILES:
         cmd = [
-            "clang-extdef-mapping",
+            extdef_mapping,
             "-p", str(ROOT / "build"),
             "--extra-arg=-I" + str(ROOT / "include"),
             str(src)

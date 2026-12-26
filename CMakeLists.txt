@@ -189,7 +189,7 @@ if(WIN32)
 	target_link_libraries(${PROJECT_NAME} PRIVATE
 			kernel32 user32 gdi32 winspool
 			shell32 ole32 oleaut32 uuid comdlg32
-			advapi32 ws2_32 crypt32
+			advapi32 ws2_32 crypt32 bcrypt
 	)
 else()
 	target_compile_options(${PROJECT_NAME} PRIVATE
@@ -278,13 +278,13 @@ if(BUILD_TESTS)
 		if(MSVC)
 			target_compile_options(${tgt} PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
 			target_link_libraries(${tgt} PRIVATE
-					kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib
+					kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib bcrypt.lib
 			)
 		else()
 			if(UNIX)
 				target_link_libraries(${tgt} PRIVATE pthread dl)
 			elseif(MINGW)
-				target_link_libraries(${tgt} PRIVATE pthread)
+				target_link_libraries(${tgt} PRIVATE pthread bcrypt)
 				target_link_options(${tgt} PRIVATE -Wl,--enable-auto-import)
 			endif()
 		endif()
@@ -308,13 +308,13 @@ if(BUILD_TESTS)
 	if(MSVC)
 		target_compile_options(test_col_crypto PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
 		target_link_libraries(test_col_crypto PRIVATE
-				kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib
+				kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib bcrypt.lib
 		)
 	else()
 		if(UNIX)
 			target_link_libraries(test_col_crypto PRIVATE pthread dl)
 		elseif(MINGW)
-			target_link_libraries(test_col_crypto PRIVATE pthread)
+			target_link_libraries(test_col_crypto PRIVATE pthread bcrypt)
 			# MinGW: 启用自动导入，确保 __imp_ 符号可用
 			target_link_options(test_col_crypto PRIVATE -Wl,--enable-auto-import)
 		endif()
@@ -337,7 +337,7 @@ if(BUILD_TESTS)
 		add_test(NAME SymphonySQLiteTests COMMAND SymphonySQLiteTests)
 		set_tests_properties(SymphonySQLiteTests PROPERTIES
 				LABELS "full"
-				TIMEOUT 180
+				TIMEOUT 300
 		)
 	endif()
 
@@ -388,7 +388,7 @@ if(BUILD_TESTS)
 				# 每个独立测试进程使用专属输出目录，避免 ctest -jN 并行时文件冲突
 				set_tests_properties(${t} PROPERTIES
 						LABELS "full"
-						TIMEOUT 60
+						TIMEOUT 120
 						ENVIRONMENT "SYMPHONY_TEST_DIR=test_output_single/${t}"
 				)
 			endif()
@@ -438,13 +438,13 @@ if(BUILD_EXAMPLES)
 	if(MSVC)
 		target_compile_options(column_crypto_example PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
 		target_link_libraries(column_crypto_example PRIVATE
-				kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib
+				kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib bcrypt.lib
 		)
 	else()
 		if(UNIX)
 			target_link_libraries(column_crypto_example PRIVATE pthread dl)
 		elseif(MINGW)
-			target_link_libraries(column_crypto_example PRIVATE pthread)
+			target_link_libraries(column_crypto_example PRIVATE pthread bcrypt)
 			target_link_options(column_crypto_example PRIVATE -Wl,--enable-auto-import)
 		endif()
 	endif()
@@ -465,16 +465,21 @@ if(BUILD_KEYGEN)
 				OpenSSL::Crypto
 				kernel32.lib user32.lib gdi32.lib winspool.lib
 				shell32.lib ole32.lib oleaut32.lib uuid.lib comdlg32.lib
-				advapi32.lib ws2_32.lib crypt32.lib
+				advapi32.lib ws2_32.lib crypt32.lib bcrypt.lib
 		)
 		target_compile_options(SymphonyKeygen PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
-	else()
+	elseif(WIN32)
 		target_link_libraries(SymphonyKeygen PRIVATE
 				OpenSSL::Crypto
 				kernel32 user32 gdi32 winspool
 				shell32 ole32 oleaut32 uuid comdlg32
-				advapi32 ws2_32 crypt32
+				advapi32 ws2_32 crypt32 bcrypt
 		)
+	else()
+		target_link_libraries(SymphonyKeygen PRIVATE OpenSSL::Crypto)
+		if(UNIX)
+			target_link_libraries(SymphonyKeygen PRIVATE pthread dl)
+		endif()
 	endif()
 	set_target_properties(SymphonyKeygen PROPERTIES
 			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin

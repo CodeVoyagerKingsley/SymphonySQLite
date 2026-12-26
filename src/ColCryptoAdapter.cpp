@@ -3,6 +3,10 @@
 // 动态加载 SymphonyCrypto.dll 并提供列级加密接口
 //
 
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "ColCryptoAdapter.h"
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +21,8 @@
     #define STRCPY(dst, src) strcpy_s(dst, _TRUNCATE, src)
 #else
     #include <dlfcn.h>
+    #include <sys/types.h>
+    #include <unistd.h>
     #define STRCPY(dst, src) strncpy(dst, src, 255)
 #endif
 
