@@ -43,7 +43,17 @@ jobs:
             done
           fi
       - name: Parallel tests (ctest -j4)
-        run: ctest --test-dir build -C Release -j4 --output-on-failure
+        run: |
+          set -o pipefail
+          ctest --test-dir build -C Release -j4 --output-on-failure 2>&1 | tee ctest.log
+      - name: Report test errors
+        if: failure()
+        run: |
+          if [ -f ctest.log ]; then
+            grep -E "Failed|\[FAIL\]|Timeout|SEGFAULT|Subprocess aborted|passed=.*failed=[1-9]|failed=[1-9]" ctest.log | tail -n 10 | while IFS= read -r line; do
+              echo "::error title=Test failure::${line//'%'/'%25'}"
+            done
+          fi
       - name: Stage build artifacts
         run: |
           mkdir -p artifacts
@@ -90,7 +100,17 @@ jobs:
             done
           fi
       - name: Parallel tests (ctest -j4)
-        run: ctest --test-dir build -C Release -j4 --output-on-failure
+        run: |
+          set -o pipefail
+          ctest --test-dir build -C Release -j4 --output-on-failure 2>&1 | tee ctest.log
+      - name: Report test errors
+        if: failure()
+        run: |
+          if [ -f ctest.log ]; then
+            grep -E "Failed|\[FAIL\]|Timeout|SEGFAULT|Subprocess aborted|passed=.*failed=[1-9]|failed=[1-9]" ctest.log | tail -n 10 | while IFS= read -r line; do
+              echo "::error title=Test failure::${line//'%'/'%25'}"
+            done
+          fi
       - name: Stage build artifacts
         run: |
           mkdir -p artifacts
@@ -148,7 +168,20 @@ jobs:
             }
           }
       - name: Parallel tests (ctest -j4)
-        run: ctest --test-dir build -C Release -j4 --output-on-failure
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release -j4 --output-on-failure 2>&1 | Tee-Object -FilePath ctest.log
+          exit $LASTEXITCODE
+      - name: Report test errors
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path ctest.log) {
+            Get-Content ctest.log | Select-String -Pattern 'Failed|\[FAIL\]|Timeout|passed=.*failed=[1-9]' | Select-Object -Last 10 | ForEach-Object {
+              $line = $_.Line -replace '%','%25'
+              Write-Host "::error title=Test failure::$line"
+            }
+          }
       - name: Stage build artifacts
         shell: pwsh
         run: |
@@ -191,7 +224,17 @@ jobs:
             done
           fi
       - name: Parallel tests under sanitizers
-        run: ctest --test-dir build-san -C Debug -j4 --output-on-failure
+        run: |
+          set -o pipefail
+          ctest --test-dir build-san -C Debug -j4 --output-on-failure 2>&1 | tee ctest.log
+      - name: Report test errors
+        if: failure()
+        run: |
+          if [ -f ctest.log ]; then
+            grep -E "Failed|\[FAIL\]|Timeout|SEGFAULT|Subprocess aborted|passed=.*failed=[1-9]|failed=[1-9]" ctest.log | tail -n 10 | while IFS= read -r line; do
+              echo "::error title=Test failure::${line//'%'/'%25'}"
+            done
+          fi
 
   coverage:
     name: Linux / Coverage (gcovr)
@@ -220,7 +263,17 @@ jobs:
             done
           fi
       - name: Tests
-        run: ctest --test-dir build-cov -C Debug -j4 --output-on-failure
+        run: |
+          set -o pipefail
+          ctest --test-dir build-cov -C Debug -j4 --output-on-failure 2>&1 | tee ctest.log
+      - name: Report test errors
+        if: failure()
+        run: |
+          if [ -f ctest.log ]; then
+            grep -E "Failed|\[FAIL\]|Timeout|SEGFAULT|Subprocess aborted|passed=.*failed=[1-9]|failed=[1-9]" ctest.log | tail -n 10 | while IFS= read -r line; do
+              echo "::error title=Test failure::${line//'%'/'%25'}"
+            done
+          fi
       - name: Detect gcov executable
         run: |
           GCOV_EXE=$(command -v gcov || command -v x86_64-linux-gnu-gcov)
