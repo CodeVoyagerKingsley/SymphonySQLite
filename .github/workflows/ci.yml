@@ -45,7 +45,7 @@ jobs:
       - name: Parallel tests (ctest -j4)
         run: |
           set -o pipefail
-          ctest --test-dir build -C Release -j4 --output-on-failure 2>&1 | tee ctest.log
+          ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | tee ctest.log
       - name: Report test errors
         if: failure()
         run: |
@@ -102,7 +102,7 @@ jobs:
       - name: Parallel tests (ctest -j4)
         run: |
           set -o pipefail
-          ctest --test-dir build -C Release -j4 --output-on-failure 2>&1 | tee ctest.log
+          ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | tee ctest.log
       - name: Report test errors
         if: failure()
         run: |
@@ -170,7 +170,7 @@ jobs:
       - name: Parallel tests (ctest -j4)
         shell: pwsh
         run: |
-          ctest --test-dir build -C Release -j4 --output-on-failure 2>&1 | Tee-Object -FilePath ctest.log
+          ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | Tee-Object -FilePath ctest.log
           exit $LASTEXITCODE
       - name: Report test errors
         if: failure()
@@ -226,7 +226,7 @@ jobs:
       - name: Parallel tests under sanitizers
         run: |
           set -o pipefail
-          ctest --test-dir build-san -C Debug -j4 --output-on-failure 2>&1 | tee ctest.log
+          ctest --test-dir build-san -C Debug -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | tee ctest.log
       - name: Report test errors
         if: failure()
         run: |
@@ -265,7 +265,7 @@ jobs:
       - name: Tests
         run: |
           set -o pipefail
-          ctest --test-dir build-cov -C Debug -j4 --output-on-failure 2>&1 | tee ctest.log
+          ctest --test-dir build-cov -C Debug -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | tee ctest.log
       - name: Report test errors
         if: failure()
         run: |

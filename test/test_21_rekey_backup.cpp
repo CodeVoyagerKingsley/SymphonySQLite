@@ -221,6 +221,7 @@ int run_test_21_rekey_backup(int *passed, int *failed) {
 
     // 21g: 异步写入期间备份：快照一致（integrity_check=ok）、备份可开、.key 复制完整性
     test_cleanupFile(dbName);
+    test_cleanupFile("test_21_rekey_backup_bak");
     db = nullptr;
     ok = sym_db_open(src.c_str(), K1, 32, &db) == SYM_OK;
     if (ok) {

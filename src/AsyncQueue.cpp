@@ -59,7 +59,9 @@ void AsyncWriteQueue::stop() {
 }
 
 // BEGIN IMMEDIATE 带重试；多次失败时降级为无事务逐条执行，绝不静默丢弃任务
+// db_->mutex 与 sym_db_backup 共用：确保备份不会在未提交批次的中途读取源连接
 void AsyncWriteQueue::executeBatch(WriteTask* items, size_t count) {
+    std::lock_guard<std::mutex> dbLock(db_->mutex);
     bool txnOk = false;
     for (int attempt = 0; attempt < 50 && !txnOk; attempt++) {
         char* errMsg = nullptr;

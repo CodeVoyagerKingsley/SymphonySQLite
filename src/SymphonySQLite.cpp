@@ -3181,18 +3181,23 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_backup(
         return SYM_ERR_KEY;
     }
 
-    sqlite3_backup *bak = sqlite3_backup_init(dst, "main", db->handle, "main");
-    if (!bak) {
-        setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(dst));
-        sqlite3_close(dst);
-        return SYM_ERR_SQL;
-    }
-    int rc = sqlite3_backup_step(bak, -1);
-    sqlite3_backup_finish(bak);
-    if (rc != SQLITE_DONE) {
-        sqlite3_close(dst);
-        setSymLastError(db, SYM_ERR_SQL, "Backup copy failed before completion");
-        return SYM_ERR_SQL;
+    // 与 AsyncWriteQueue::executeBatch 共用 db->mutex：避免在异步批次事务未提交时读取源连接，
+    // 保证并发异步写入期间的备份是已提交的一致性快照
+    {
+        std::lock_guard<std::mutex> dbLock(db->mutex);
+        sqlite3_backup *bak = sqlite3_backup_init(dst, "main", db->handle, "main");
+        if (!bak) {
+            setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(dst));
+            sqlite3_close(dst);
+            return SYM_ERR_SQL;
+        }
+        int rc = sqlite3_backup_step(bak, -1);
+        sqlite3_backup_finish(bak);
+        if (rc != SQLITE_DONE) {
+            sqlite3_close(dst);
+            setSymLastError(db, SYM_ERR_SQL, "Backup copy failed before completion");
+            return SYM_ERR_SQL;
+        }
     }
     sqlite3_close(dst);
 

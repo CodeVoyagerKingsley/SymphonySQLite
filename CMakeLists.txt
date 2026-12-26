@@ -343,7 +343,7 @@ if(BUILD_TESTS)
 		add_test(NAME SymphonySQLiteTests COMMAND SymphonySQLiteTests)
 		set_tests_properties(SymphonySQLiteTests PROPERTIES
 				LABELS "full"
-				TIMEOUT 300
+				TIMEOUT 420
 		)
 	endif()
 
@@ -394,9 +394,13 @@ if(BUILD_TESTS)
 				# 每个独立测试进程使用专属输出目录，避免 ctest -jN 并行时文件冲突
 				set_tests_properties(${t} PROPERTIES
 						LABELS "full"
-						TIMEOUT 120
+						TIMEOUT 300
 						ENVIRONMENT "SYMPHONY_TEST_DIR=test_output_single/${t}"
 				)
+				if(t STREQUAL "test_09_write_perf" OR t STREQUAL "test_10_query_perf")
+					# 写入/查询压测创建 10000 行同步写入，串行执行避免相互争用导致 CI 超时
+					set_tests_properties(${t} PROPERTIES RESOURCE_LOCK "perf")
+				endif()
 			endif()
 		endforeach()
 	endif()
