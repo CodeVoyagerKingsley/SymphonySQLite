@@ -14,7 +14,6 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#endif
 
 // Windows 控制台编码处理
 class ConsoleEncodingHelper {
@@ -35,8 +34,11 @@ public:
         SetConsoleCP(originalInputCP);
     }
 };
+#endif
 int main() {
+#ifdef _WIN32
     ConsoleEncodingHelper encodingHelper;
+#endif
 
     printf("Generating RSA-4096 key pair...\n");
 

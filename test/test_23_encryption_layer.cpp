@@ -81,6 +81,18 @@ static const char *PW_23 = "CorrectHorseBatteryStaple#2026";
 static const char *PW2_23 = "NewCorrectHorseBatteryStaple#2026";
 static const char *BADPW_23 = "WrongPassword#2026";
 
+// 在密文 Base64 中段翻转一个有效字符（避免落在末尾 '=' 或仅含填充位的字符上导致解码字节不变）
+static bool tamperCipher23(std::string &t) {
+    size_t start = 0;
+    size_t colon = t.find(':');
+    if (colon != std::string::npos) start = colon + 1;
+    if (t.size() <= start + 6) return false;
+    size_t pos = start + 5;
+    if (t[pos] == '=') return false;
+    t[pos] = (t[pos] == 'A') ? 'B' : 'A';
+    return true;
+}
+
 // SymphonyCrypto 是可选运行时动态库（LoadLibrary/dlopen）：
 // 若运行环境未提供该库（如未部署 DLL 的 CI），跳过依赖它的断言而不判失败。
 static bool hasSymphonyCrypto23() {
@@ -417,10 +429,11 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
             bool tamperOk = false;
             if (ct2) {
                 std::string t(ct2);
-                size_t p = t.size() > 5 ? t.size() - 3 : 0;
-                t[p] = (t[p] == 'A') ? 'B' : 'A';
-                char *bad = sym_col_decrypt(ctx, t.c_str());
-                tamperOk = (bad == nullptr);
+                if (tamperCipher23(t)) {
+                    char *bad = sym_col_decrypt(ctx, t.c_str());
+                    tamperOk = (bad == nullptr);
+                    if (bad) sym_col_crypto_free_string(bad);
+                }
                 sym_col_crypto_free_string(ct2);
             }
             ok = ok && tamperOk;
@@ -562,10 +575,11 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
                 bool colTamperOk = false;
                 if (ct) {
                     std::string t(ct);
-                    size_t pos = t.size() > 6 ? t.size() - 4 : 0;
-                    t[pos] = (t[pos] == 'A') ? 'B' : 'A';
-                    char *dec = sym_col_decrypt(ctx, t.c_str());
-                    colTamperOk = (dec == nullptr);
+                    if (tamperCipher23(t)) {
+                        char *dec = sym_col_decrypt(ctx, t.c_str());
+                        colTamperOk = (dec == nullptr);
+                        if (dec) sym_col_crypto_free_string(dec);
+                    }
                     sym_col_crypto_free_string(ct);
                 }
                 if (ctx) sym_col_crypto_destroy(ctx);

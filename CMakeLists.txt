@@ -48,7 +48,13 @@ endif()
 # OpenSSL 配置（可移植：优先系统/缓存/环境变量，允许用户覆盖）
 # ============================================================
 set(OPENSSL_ROOT_DIR "" CACHE PATH "OpenSSL 安装根目录（留空则自动搜索系统路径/环境变量）")
-set(OPENSSL_USE_STATIC_LIBS TRUE CACHE BOOL "Link OpenSSL statically")
+if(WIN32)
+	set(_SYM_OPENSSL_STATIC_DEFAULT TRUE)
+else()
+	# Unix 系统 libcrypto.a 通常为非 PIC，不能链入共享库；默认使用系统共享库
+	set(_SYM_OPENSSL_STATIC_DEFAULT FALSE)
+endif()
+set(OPENSSL_USE_STATIC_LIBS ${_SYM_OPENSSL_STATIC_DEFAULT} CACHE BOOL "Link OpenSSL statically")
 find_package(OpenSSL REQUIRED)
 
 # MSVC 运行库：默认 Debug=/MDd、Release=/MT；允许外部以 -DCMAKE_MSVC_RUNTIME_LIBRARY 覆盖（如 CI 动态 OpenSSL）

@@ -39,18 +39,19 @@ static std::string queryScalar22(SymphonyDB *db, const char *sql) {
     return ctx.first;
 }
 
-static std::string sqlitePragmaText(sqlite3 *h, const char *pragma) {
-    sqlite3_stmt *st = nullptr;
-    std::string out;
+// 通过公共异步查询接口在 Reader 连接上执行 PRAGMA（避免直接链接 sqlite3_* 符号，兼容 MSVC 仅导出 sym_* 的 DLL）
+static std::string readerPragmaText22(SymphonyDB *db, const char *pragma) {
+    Capture22 ctx;
     std::string sql = std::string("PRAGMA ") + pragma;
-    if (sqlite3_prepare_v2(h, sql.c_str(), -1, &st, nullptr) == SQLITE_OK && st) {
-        if (sqlite3_step(st) == SQLITE_ROW) {
-            const unsigned char *t = sqlite3_column_text(st, 0);
-            if (t) out = (const char *) t;
-        }
-        sqlite3_finalize(st);
+    if (sym_async_query(db, sql.c_str(), capture22Cb, &ctx, nullptr, nullptr, 0) != SYM_OK) {
+        return "";
     }
-    return out;
+    for (int i = 0; i < 200; i++) {
+        SymQueryProgress p = sym_query_progress(db);
+        if (p.finished == 1) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return ctx.first;
 }
 
 static bool fileExists22(const std::string &path) {
@@ -136,11 +137,11 @@ int run_test_22_risk_hardening(int *passed, int *failed) {
         (*failed)++;
     }
 
-    // 22d: Reader 连接 PRAGMA 一致性（白盒检查 Reader 连接句柄）
+    // 22d: Reader 连接 PRAGMA 一致性（白盒确认 Reader 存在，经公共异步查询在 Reader 连接上读取 PRAGMA）
     if (sym_async_start(db) == SYM_OK && db->reader && db->reader->handle) {
-        std::string rbt = sqlitePragmaText(db->reader->handle, "busy_timeout");
-        std::string rts = sqlitePragmaText(db->reader->handle, "trusted_schema");
-        std::string rfk = sqlitePragmaText(db->reader->handle, "foreign_keys");
+        std::string rbt = readerPragmaText22(db, "busy_timeout");
+        std::string rts = readerPragmaText22(db, "trusted_schema");
+        std::string rfk = readerPragmaText22(db, "foreign_keys");
         sym_async_stop(db);
         if (rbt == "5000" && rts == "0" && rfk == "1") {
             test_pass("22d: reader connection PRAGMAs match main connection");

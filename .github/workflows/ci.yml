@@ -38,7 +38,7 @@ jobs:
         if: failure()
         run: |
           if [ -f build.log ]; then
-            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped" build.log | head -n 10 | while IFS= read -r line; do
+            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped|cannot find|relocation|final link failed" build.log | head -n 10 | while IFS= read -r line; do
               echo "::error title=Build failure::${line//'%'/'%25'}"
             done
           fi
@@ -85,7 +85,7 @@ jobs:
         if: failure()
         run: |
           if [ -f build.log ]; then
-            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped" build.log | head -n 10 | while IFS= read -r line; do
+            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped|cannot find|relocation|final link failed" build.log | head -n 10 | while IFS= read -r line; do
               echo "::error title=Build failure::${line//'%'/'%25'}"
             done
           fi
@@ -186,7 +186,7 @@ jobs:
         if: failure()
         run: |
           if [ -f build.log ]; then
-            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped" build.log | head -n 10 | while IFS= read -r line; do
+            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped|cannot find|relocation|final link failed" build.log | head -n 10 | while IFS= read -r line; do
               echo "::error title=Build failure::${line//'%'/'%25'}"
             done
           fi
@@ -215,7 +215,7 @@ jobs:
         if: failure()
         run: |
           if [ -f build.log ]; then
-            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped" build.log | head -n 10 | while IFS= read -r line; do
+            grep -E "error:|fatal error|undefined reference|LNK[0-9]+|error C[0-9]+|FAILED:|Error [0-9]+|ninja: build stopped|cannot find|relocation|final link failed" build.log | head -n 10 | while IFS= read -r line; do
               echo "::error title=Build failure::${line//'%'/'%25'}"
             done
           fi
@@ -284,6 +284,8 @@ jobs:
       - name: Generate API index and HTML
         run: python3 scripts/gen_api_docs.py && doxygen Doxyfile
       - uses: actions/configure-pages@v5
+        with:
+          enablement: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs/html

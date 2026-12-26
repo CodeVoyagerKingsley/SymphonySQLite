@@ -135,9 +135,10 @@ static void test_tamper_detection(void) {
     char* ciphertext = sym_col_encrypt(ctx, plaintext);
     assert(ciphertext != NULL);
     
-    // 篡改密文（修改最后一个字符）
+    // 篡改密文（在 Base64 中段翻转一个有效字符，确保解码后的密文字节改变）
     size_t len = strlen(ciphertext);
-    ciphertext[len - 1] = (ciphertext[len - 1] == 'A') ? 'B' : 'A';
+    size_t pos = len > 6 ? len / 2 : len - 1;
+    ciphertext[pos] = (ciphertext[pos] == 'A') ? 'B' : 'A';
     
     char* decrypted = sym_col_decrypt(ctx, ciphertext);
     assert(decrypted == NULL);
