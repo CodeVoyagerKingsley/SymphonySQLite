@@ -1,7 +1,7 @@
 //
 // SymphonySQLite 测试：test_19_encrypt_mode.cpp
 // 来源：ADR-013 / plans/09-ENCRYPT-MODE-REVISED.md
-// 覆盖 .sym sidecar、sym_db_create_ex/open_ex、_sym_enc_meta 与错误码 8~12
+// 覆盖 .sym sidecar、sym_db_create_with_config/open_ex、_sym_enc_meta 与错误码 8~12
 //
 
 #include "SymphonySQLite.h"
@@ -53,12 +53,12 @@ int run_test_19_encrypt_mode(int *passed, int *failed) {
 
     // 19a: create_ex + .sym + get_encrypt_mode + open_ex
     SymphonyDB *handle = nullptr;
-    SymphonyError err = sym_db_create_ex(db.c_str(), &cfg, 0, &handle);
+    SymphonyError err = sym_db_create_with_config(db.c_str(), &cfg, 0, &handle);
     if (err == SYM_OK && symFileExists(symPath) &&
         sym_db_get_encrypt_mode(handle) == SYM_MODE_WHOLE_DB) {
         sym_db_close(handle);
         handle = nullptr;
-        err = sym_db_open_ex(db.c_str(), &cfg, &handle);
+        err = sym_db_open_with_config(db.c_str(), &cfg, &handle);
         if (err == SYM_OK && handle) {
             test_pass("19a: create_ex/open_ex WHOLE_DB with .sym sidecar");
             (*passed)++;
@@ -79,7 +79,7 @@ int run_test_19_encrypt_mode(int *passed, int *failed) {
     // 19b: 错误主密钥 -> SYM_ERR_KEY_MISMATCH (10)
     SymEncryptConfig badCfg = cfg;
     badCfg.master_key = wrongKey;
-    err = sym_db_open_ex(db.c_str(), &badCfg, &handle);
+    err = sym_db_open_with_config(db.c_str(), &badCfg, &handle);
     if (err == SYM_ERR_KEY_MISMATCH) {
         test_pass("19b: wrong master key rejected with SYM_ERR_KEY_MISMATCH");
         (*passed)++;
@@ -93,7 +93,7 @@ int run_test_19_encrypt_mode(int *passed, int *failed) {
     // 19c: 模式不匹配 -> SYM_ERR_MODE_MISMATCH (11)
     SymEncryptConfig mismatchCfg = cfg;
     mismatchCfg.mode = SYM_MODE_COLUMN;
-    err = sym_db_open_ex(db.c_str(), &mismatchCfg, &handle);
+    err = sym_db_open_with_config(db.c_str(), &mismatchCfg, &handle);
     if (err == SYM_ERR_MODE_MISMATCH) {
         test_pass("19c: mode mismatch rejected with SYM_ERR_MODE_MISMATCH");
         (*passed)++;
@@ -106,7 +106,7 @@ int run_test_19_encrypt_mode(int *passed, int *failed) {
 
     // 19d: 版本过高 -> SYM_ERR_VERSION_TOO_NEW (9)
     if (patchSymByte(symPath, 8, 99)) {
-        err = sym_db_open_ex(db.c_str(), &cfg, &handle);
+        err = sym_db_open_with_config(db.c_str(), &cfg, &handle);
         if (err == SYM_ERR_VERSION_TOO_NEW) {
             test_pass("19d: future .sym version rejected");
             (*passed)++;
@@ -123,7 +123,7 @@ int run_test_19_encrypt_mode(int *passed, int *failed) {
 
     // 19e: 魔数损坏 -> SYM_ERR_NOT_SYMPHONY_DB (8)
     if (patchSymByte(symPath, 0, 'X')) {
-        err = sym_db_open_ex(db.c_str(), &cfg, &handle);
+        err = sym_db_open_with_config(db.c_str(), &cfg, &handle);
         if (err == SYM_ERR_NOT_SYMPHONY_DB) {
             test_pass("19e: invalid .sym magic rejected");
             (*passed)++;
@@ -144,7 +144,7 @@ int run_test_19_encrypt_mode(int *passed, int *failed) {
         std::streamsize sz = in.tellg();
         in.close();
         if (sz > 32 && flipSymByte(symPath, (size_t)sz - 1)) {
-            err = sym_db_open_ex(db.c_str(), &cfg, &handle);
+            err = sym_db_open_with_config(db.c_str(), &cfg, &handle);
             if (err == SYM_ERR_METADATA) {
                 test_pass("19f: tampered .sym HMAC rejected");
                 (*passed)++;
@@ -163,7 +163,7 @@ int run_test_19_encrypt_mode(int *passed, int *failed) {
     test_cleanupFile(dbName);
     SymEncryptConfig hybridCfg = cfg;
     hybridCfg.mode = SYM_MODE_HYBRID;
-    err = sym_db_create_ex(db.c_str(), &hybridCfg, 0, &handle);
+    err = sym_db_create_with_config(db.c_str(), &hybridCfg, 0, &handle);
     if (err == SYM_OK && sym_db_get_encrypt_mode(handle) == SYM_MODE_HYBRID) {
         sym_db_set_encrypted_column(handle, "users", "password", 1, 2, nullptr);
         sym_db_set_encrypted_column(handle, "users", "password", 2, 2, nullptr);
@@ -206,7 +206,7 @@ int run_test_19_encrypt_mode(int *passed, int *failed) {
     if (err == SYM_OK && handle) {
         sym_db_close(handle);
         handle = nullptr;
-        err = sym_db_open_ex(db.c_str(), &cfg, &handle);
+        err = sym_db_open_with_config(db.c_str(), &cfg, &handle);
         if (err == SYM_OK && handle && sym_db_get_encrypt_mode(handle) == SYM_MODE_WHOLE_DB) {
             test_pass("19h: legacy DB without .sym falls back to MODE_WHOLE_DB");
             (*passed)++;
@@ -225,11 +225,11 @@ int run_test_19_encrypt_mode(int *passed, int *failed) {
     test_cleanupFile(dbName);
     SymEncryptConfig builtinCfg = {};
     builtinCfg.mode = SYM_MODE_WHOLE_DB;
-    err = sym_db_create_ex(db.c_str(), &builtinCfg, 2, &handle);
+    err = sym_db_create_with_config(db.c_str(), &builtinCfg, 2, &handle);
     if (err == SYM_OK && handle) {
         sym_db_close(handle);
         handle = nullptr;
-        err = sym_db_open_ex(db.c_str(), &builtinCfg, &handle);
+        err = sym_db_open_with_config(db.c_str(), &builtinCfg, &handle);
         if (err == SYM_OK && handle) {
             test_pass("19i: builtin RSA keyMode sidecar open");
             (*passed)++;

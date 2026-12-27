@@ -13,7 +13,6 @@
 //
 
 #include "SymphonySQLite.h"
-#include "SymColCrypto.h"
 #include "test_common.h"
 #include "SymphonyInternal.h"
 
@@ -101,7 +100,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
     for (const char *n : names) test_cleanupFile(n);
 
     // 23i 前置：先确认 whole-db 操作不会加载 SymphonyCrypto（在任何 ctx 创建之前）
-    bool whoLoadedBefore = (sym_col_crypto_loaded() == 0);
+    bool whoLoadedBefore = (sym_col_loaded() == 0);
 
     // ---------- 23a: 主密码模式 ----------
     {
@@ -110,7 +109,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         cfg.master_key = PW_23;
         cfg.master_key_len = (int) strlen(PW_23);
         SymphonyDB *db = nullptr;
-        SymphonyError err = sym_db_create_ex(dbPath("test_23_a").c_str(), &cfg, 4, &db);
+        SymphonyError err = sym_db_create_with_config(dbPath("test_23_a").c_str(), &cfg, 4, &db);
         bool ok = (err == SYM_OK && db);
         if (ok) {
             sym_db_exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)");
@@ -118,7 +117,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
             int64_t id = 1;
             p[0].type = SYM_PARAM_INT64; p[0].data = &id;
             p[1].type = SYM_PARAM_TEXT; p[1].data = "password-mode-secret"; p[1].len = 20;
-            ok = sym_db_bind_params(db, "INSERT INTO t VALUES (?, ?)", p, 2) == SYM_OK;
+            ok = sym_db_exec_typed_params(db, "INSERT INTO t VALUES (?, ?)", p, 2) == SYM_OK;
             sym_db_close(db);
             db = nullptr;
         }
@@ -126,7 +125,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         bool symV2 = symBytes.size() > 12 && (unsigned char) symBytes[8] == 2 &&
                      (unsigned char) symBytes[11] == 4;
         bool noKeyFile = !fileExists23(dbPath("test_23_a") + ".key");
-        err = sym_db_open_ex(dbPath("test_23_a").c_str(), &cfg, &db);
+        err = sym_db_open_with_config(dbPath("test_23_a").c_str(), &cfg, &db);
         std::string v;
         if (err == SYM_OK && db) {
             v = queryScalar23(db, "SELECT v FROM t WHERE id = 1");
@@ -136,7 +135,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         SymEncryptConfig bad = cfg;
         bad.master_key = BADPW_23; bad.master_key_len = (int) strlen(BADPW_23);
         SymphonyDB *dbBad = nullptr;
-        SymphonyError errBad = sym_db_open_ex(dbPath("test_23_a").c_str(), &bad, &dbBad);
+        SymphonyError errBad = sym_db_open_with_config(dbPath("test_23_a").c_str(), &bad, &dbBad);
         if (dbBad) { sym_db_close(dbBad); dbBad = nullptr; }
         if (ok && symV2 && noKeyFile && err == SYM_OK && v == "password-mode-secret" &&
             errBad == SYM_ERR_KEY_MISMATCH) {
@@ -157,7 +156,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         cfg.master_key = PW_23;
         cfg.master_key_len = (int) strlen(PW_23);
         SymphonyDB *db = nullptr;
-        SymphonyError err = sym_db_create_ex(dbPath("test_23_b").c_str(), &cfg, 4, &db);
+        SymphonyError err = sym_db_create_with_config(dbPath("test_23_b").c_str(), &cfg, 4, &db);
         unsigned char symKey1[32] = {0}, symKey2[32] = {0}, dekMcBefore[32] = {0};
         bool ok = (err == SYM_OK && db);
         bool independent = false;
@@ -174,7 +173,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         std::string symBefore = readAll23(dbPath("test_23_b") + ".sym");
         double ms = -1;
         bool dekUnchanged = false;
-        if (ok && sym_db_open_ex(dbPath("test_23_b").c_str(), &cfg, &db) == SYM_OK) {
+        if (ok && sym_db_open_with_config(dbPath("test_23_b").c_str(), &cfg, &db) == SYM_OK) {
             auto t0 = std::chrono::steady_clock::now();
             err = sym_db_change_password(db, PW2_23, (int) strlen(PW2_23));
             ms = std::chrono::duration<double, std::milli>(
@@ -199,11 +198,11 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         if (dbRaw) { sym_db_close(dbRaw); dbRaw = nullptr; }
         SymEncryptConfig oldCfg = cfg;
         SymphonyDB *dbOld = nullptr;
-        SymphonyError errOld = sym_db_open_ex(dbPath("test_23_b").c_str(), &oldCfg, &dbOld);
+        SymphonyError errOld = sym_db_open_with_config(dbPath("test_23_b").c_str(), &oldCfg, &dbOld);
         if (dbOld) { sym_db_close(dbOld); dbOld = nullptr; }
         SymEncryptConfig newCfg = cfg;
         newCfg.master_key = PW2_23; newCfg.master_key_len = (int) strlen(PW2_23);
-        err = sym_db_open_ex(dbPath("test_23_b").c_str(), &newCfg, &db);
+        err = sym_db_open_with_config(dbPath("test_23_b").c_str(), &newCfg, &db);
         std::string reopened;
         if (err == SYM_OK && db) {
             reopened = queryScalar23(db, "SELECT v FROM tb WHERE id = 1");
@@ -240,15 +239,15 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         cfg.master_key = PW_23;
         cfg.master_key_len = (int) strlen(PW_23);
         SymphonyDB *db = nullptr;
-        SymphonyError err = sym_db_create_ex(dbPath("test_23_c").c_str(), &cfg, 4, &db);
+        SymphonyError err = sym_db_create_with_config(dbPath("test_23_c").c_str(), &cfg, 4, &db);
         bool ok = (err == SYM_OK && db);
         unsigned char k1[32] = {0}, k1Again[32] = {0}, k2[32] = {0};
         int newVer = 0;
         if (ok) {
-            ok = sym_db_current_sym_key_version(db) == 1 &&
+            ok = sym_db_get_sym_key_version(db) == 1 &&
                  sym_db_get_sym_key(db, 1, k1, 32) == 32 &&
                  sym_db_rotate_sym_key(db, &newVer) == SYM_OK &&
-                 newVer == 2 && sym_db_current_sym_key_version(db) == 2 &&
+                 newVer == 2 && sym_db_get_sym_key_version(db) == 2 &&
                  sym_db_get_sym_key(db, 1, k1Again, 32) == 32 &&
                  sym_db_get_sym_key(db, 2, k2, 32) == 32 &&
                  memcmp(k1, k2, 32) != 0 && memcmp(k1, k1Again, 32) == 0;
@@ -256,9 +255,9 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
             db = nullptr;
         }
         bool persisted = false;
-        if (ok && sym_db_open_ex(dbPath("test_23_c").c_str(), &cfg, &db) == SYM_OK && db) {
+        if (ok && sym_db_open_with_config(dbPath("test_23_c").c_str(), &cfg, &db) == SYM_OK && db) {
             unsigned char k1p[32] = {0}, k2p[32] = {0};
-            persisted = sym_db_current_sym_key_version(db) == 2 &&
+            persisted = sym_db_get_sym_key_version(db) == 2 &&
                         sym_db_get_sym_key(db, 1, k1p, 32) == 32 &&
                         sym_db_get_sym_key(db, 2, k2p, 32) == 32 &&
                         memcmp(k1p, k1, 32) == 0 && memcmp(k2p, k2, 32) == 0;
@@ -272,10 +271,10 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         cc.aesKey = (const char *) k1;
         cc.aesKeyLen = 32;
         cc.keyVersion = 1;
-        SymColCrypto *ctxOld = sym_col_crypto_create_ex(&cc);
+        SymColCrypto *ctxOld = sym_col_create_with_config(&cc);
         cc.aesKey = (const char *) k2;
         cc.keyVersion = 2;
-        SymColCrypto *ctxNew = sym_col_crypto_create_ex(&cc);
+        SymColCrypto *ctxNew = sym_col_create_with_config(&cc);
         bool crossOk = ctxOld && ctxNew;
         if (crossOk) {
             char *ctOld = sym_col_encrypt(ctxOld, "legacy-data");
@@ -287,13 +286,13 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
             crossOk = ctOld && ctNew && decOldOk && strcmp(decOldOk, "legacy-data") == 0 &&
                       decOldWithNew == nullptr && decNewWithOld == nullptr &&
                       decNewOk && strcmp(decNewOk, "new-data") == 0;
-            sym_col_crypto_free_string(ctOld);
-            sym_col_crypto_free_string(ctNew);
-            sym_col_crypto_free_string(decOldOk);
-            sym_col_crypto_free_string(decNewOk);
+            sym_free_string(ctOld);
+            sym_free_string(ctNew);
+            sym_free_string(decOldOk);
+            sym_free_string(decNewOk);
         }
-        if (ctxOld) sym_col_crypto_destroy(ctxOld);
-        if (ctxNew) sym_col_crypto_destroy(ctxNew);
+        if (ctxOld) sym_col_destroy(ctxOld);
+        if (ctxNew) sym_col_destroy(ctxNew);
         if (ok && persisted && crossOk) {
             test_pass("23c: FULL_ROTATE sym key ring v1/v2, old key cannot decrypt new data");
             (*passed)++;
@@ -312,7 +311,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         cfg.master_key = PW_23;
         cfg.master_key_len = (int) strlen(PW_23);
         SymphonyDB *db = nullptr;
-        SymphonyError err = sym_db_create_ex(dbPath("test_23_d").c_str(), &cfg, 4, &db);
+        SymphonyError err = sym_db_create_with_config(dbPath("test_23_d").c_str(), &cfg, 4, &db);
         bool ok = (err == SYM_OK && db);
         if (ok) {
             sym_db_exec(db, "CREATE TABLE td (id INTEGER, v TEXT)");
@@ -379,8 +378,8 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         cfg.table = "users"; cfg.column = "password";
         cfg.keyMode = 0; cfg.aesKey = (const char *) dek; cfg.aesKeyLen = 32;
         cfg.mode = 0; cfg.encodeType = 0; cfg.keyVersion = 1;
-        SymColCrypto *ctx = sym_col_crypto_create_ex(&cfg);
-        bool ok = (ctx != nullptr) && sym_col_crypto_loaded() > 0;
+        SymColCrypto *ctx = sym_col_create_with_config(&cfg);
+        bool ok = (ctx != nullptr) && sym_col_loaded() > 0;
         if (ok) {
             char *ct = sym_col_encrypt(ctx, "format-check");
             ok = ct && ct[0] == 'v' && ct[1] == '1' && ct[2] == ':';
@@ -390,20 +389,20 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
             ok = ok && rawLen == 12 + 16 + strlen("format-check"); // IV12+Tag16+CT
             char *dec = ct ? sym_col_decrypt(ctx, ct) : nullptr;
             ok = ok && dec && strcmp(dec, "format-check") == 0;
-            if (ct) sym_col_crypto_free_string(ct);
-            if (dec) sym_col_crypto_free_string(dec);
+            if (ct) sym_free_string(ct);
+            if (dec) sym_free_string(dec);
 
             // Hex 编码变体
             SymColCryptoConfig hexCfg = cfg;
             hexCfg.encodeType = 1;
-            SymColCrypto *hexCtx = sym_col_crypto_create_ex(&hexCfg);
+            SymColCrypto *hexCtx = sym_col_create_with_config(&hexCfg);
             char *ctHex = hexCtx ? sym_col_encrypt(hexCtx, "hex-check") : nullptr;
             ok = ok && ctHex && ctHex[0] == 'v' && isHex23(std::string(ctHex).substr(3));
             char *decHex = ctHex ? sym_col_decrypt(hexCtx, ctHex) : nullptr;
             ok = ok && decHex && strcmp(decHex, "hex-check") == 0;
-            if (ctHex) sym_col_crypto_free_string(ctHex);
-            if (decHex) sym_col_crypto_free_string(decHex);
-            if (hexCtx) sym_col_crypto_destroy(hexCtx);
+            if (ctHex) sym_free_string(ctHex);
+            if (decHex) sym_free_string(decHex);
+            if (hexCtx) sym_col_destroy(hexCtx);
 
             // 篡改拒绝（GCM Tag）
             char *ct2 = sym_col_encrypt(ctx, "tamper-check");
@@ -413,30 +412,30 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
                 if (tamperCipher23(t)) {
                     char *bad = sym_col_decrypt(ctx, t.c_str());
                     tamperOk = (bad == nullptr);
-                    if (bad) sym_col_crypto_free_string(bad);
+                    if (bad) sym_free_string(bad);
                 }
-                sym_col_crypto_free_string(ct2);
+                sym_free_string(ct2);
             }
             ok = ok && tamperOk;
 
             // keyVersion 不匹配拒绝
             SymColCryptoConfig v2Cfg = cfg;
             v2Cfg.keyVersion = 2;
-            SymColCrypto *v2Ctx = sym_col_crypto_create_ex(&v2Cfg);
+            SymColCrypto *v2Ctx = sym_col_create_with_config(&v2Cfg);
             char *ctVer = sym_col_encrypt(v2Ctx, "ver-mismatch");
             char *cross = ctVer ? sym_col_decrypt(ctx, ctVer) : nullptr;
             ok = ok && ctVer && cross == nullptr;
-            if (ctVer) sym_col_crypto_free_string(ctVer);
-            if (cross) sym_col_crypto_free_string(cross);
-            if (v2Ctx) sym_col_crypto_destroy(v2Ctx);
+            if (ctVer) sym_free_string(ctVer);
+            if (cross) sym_free_string(cross);
+            if (v2Ctx) sym_col_destroy(v2Ctx);
         }
-        if (ctx) sym_col_crypto_destroy(ctx);
-        bool unloaded = (sym_col_crypto_loaded() == 0);
+        if (ctx) sym_col_destroy(ctx);
+        bool unloaded = (sym_col_loaded() == 0);
         if (ok && unloaded) {
             test_pass("23f: SymCryptoConfig wired; cipher format v1:Base64(IV12+Tag16+CT), hex, tamper & version reject");
             (*passed)++;
         } else {
-            std::printf("  ok=%d unloaded=%d loaded=%d\n", (int) ok, (int) unloaded, sym_col_crypto_loaded());
+            std::printf("  ok=%d unloaded=%d loaded=%d\n", (int) ok, (int) unloaded, sym_col_loaded());
             test_fail("23f: column crypto config/format failed");
             (*failed)++;
         }
@@ -451,19 +450,19 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         ca.aesKey = (const char *) dek; ca.aesKeyLen = 32; ca.mode = 0; ca.encodeType = 0;
         SymColCryptoConfig cb = ca;
         cb.table = "t2"; cb.column = "col_b";
-        SymColCrypto *ctxA = sym_col_crypto_create_ex(&ca);
-        SymColCrypto *ctxB = sym_col_crypto_create_ex(&cb);
+        SymColCrypto *ctxA = sym_col_create_with_config(&ca);
+        SymColCrypto *ctxB = sym_col_create_with_config(&cb);
         bool ok = ctxA && ctxB;
         if (ok) {
             char *ct = sym_col_encrypt(ctxA, "context-bound");
             char *decA = ct ? sym_col_decrypt(ctxA, ct) : nullptr;
             char *decB = ct ? sym_col_decrypt(ctxB, ct) : nullptr;
             ok = ct && decA && strcmp(decA, "context-bound") == 0 && decB == nullptr;
-            if (ct) sym_col_crypto_free_string(ct);
-            if (decA) sym_col_crypto_free_string(decA);
+            if (ct) sym_free_string(ct);
+            if (decA) sym_free_string(decA);
         }
-        if (ctxA) sym_col_crypto_destroy(ctxA);
-        if (ctxB) sym_col_crypto_destroy(ctxB);
+        if (ctxA) sym_col_destroy(ctxA);
+        if (ctxB) sym_col_destroy(ctxB);
         if (ok) {
             test_pass("23g: cross-context/mode decryption rejected via context-bound key derivation");
             (*passed)++;
@@ -481,7 +480,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         cfg.master_key = PW_23;
         cfg.master_key_len = (int) strlen(PW_23);
         SymphonyDB *db = nullptr;
-        SymphonyError err = sym_db_create_ex(dbPath("test_23_h").c_str(), &cfg, 4, &db);
+        SymphonyError err = sym_db_create_with_config(dbPath("test_23_h").c_str(), &cfg, 4, &db);
         bool ok = (err == SYM_OK && db);
         if (ok) {
             ok = sym_db_exec(db, "CREATE TABLE canary (id INTEGER PRIMARY KEY, v TEXT)") == SYM_OK;
@@ -489,7 +488,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
             int64_t id = 1;
             p[0].type = SYM_PARAM_INT64; p[0].data = &id;
             p[1].type = SYM_PARAM_TEXT; p[1].data = marker.c_str(); p[1].len = (int) marker.size();
-            ok = ok && sym_db_bind_params(db, "INSERT INTO canary VALUES (?, ?)", p, 2) == SYM_OK;
+            ok = ok && sym_db_exec_typed_params(db, "INSERT INTO canary VALUES (?, ?)", p, 2) == SYM_OK;
             std::string back = queryScalar23(db, "SELECT v FROM canary WHERE id = 1");
             ok = ok && back == marker;
 
@@ -511,7 +510,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
             int64_t id2 = 2;
             p2[0].type = SYM_PARAM_INT64; p2[0].data = &id2;
             p2[1].type = SYM_PARAM_TEXT; p2[1].data = marker.c_str(); p2[1].len = (int) marker.size();
-            ok = ok && sym_db_bind_params(db, "INSERT INTO canary VALUES (?, ?)", p2, 2) == SYM_OK;
+            ok = ok && sym_db_exec_typed_params(db, "INSERT INTO canary VALUES (?, ?)", p2, 2) == SYM_OK;
             std::string jrnl = readAll23(dbPath("test_23_h") + "-journal");
             bool journalPlain = jrnl.find(marker) != std::string::npos ||
                                 jrnl.find(le) != std::string::npos ||
@@ -531,7 +530,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
             sym_db_close(db);
             db = nullptr;
             SymphonyDB *bakDb = nullptr;
-            SymphonyError bakErr = sym_db_open_ex(bakPath.c_str(), &cfg, &bakDb);
+            SymphonyError bakErr = sym_db_open_with_config(bakPath.c_str(), &cfg, &bakDb);
             std::string bakCount;
             if (bakErr == SYM_OK && bakDb) {
                 bakCount = queryScalar23(bakDb, "SELECT COUNT(*) FROM canary");
@@ -546,7 +545,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
             SymColCryptoConfig cc = {};
             cc.table = "t"; cc.column = "c"; cc.keyMode = 0;
             cc.aesKey = (const char *) dek; cc.aesKeyLen = 32; cc.mode = 0; cc.encodeType = 0;
-            SymColCrypto *ctx = sym_col_crypto_create_ex(&cc);
+            SymColCrypto *ctx = sym_col_create_with_config(&cc);
             char *ct = ctx ? sym_col_encrypt(ctx, "column-tamper-data") : nullptr;
             bool colTamperOk = false;
             if (ct) {
@@ -554,11 +553,11 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
                 if (tamperCipher23(t)) {
                     char *dec = sym_col_decrypt(ctx, t.c_str());
                     colTamperOk = (dec == nullptr);
-                    if (dec) sym_col_crypto_free_string(dec);
+                    if (dec) sym_free_string(dec);
                 }
-                sym_col_crypto_free_string(ct);
+                sym_free_string(ct);
             }
-            if (ctx) sym_col_crypto_destroy(ctx);
+            if (ctx) sym_col_destroy(ctx);
             ok = ok && colTamperOk;
         }
         if (db) { sym_db_close(db); db = nullptr; }
@@ -578,9 +577,9 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
         hcfg.master_key = PW_23;
         hcfg.master_key_len = (int) strlen(PW_23);
         SymphonyDB *db = nullptr;
-        SymphonyError err = sym_db_create_ex(dbPath("test_23_i").c_str(), &hcfg, 4, &db);
+        SymphonyError err = sym_db_create_with_config(dbPath("test_23_i").c_str(), &hcfg, 4, &db);
         bool ok = (err == SYM_OK && db);
-        bool loadedAfterWhole = (sym_col_crypto_loaded() == 0);
+        bool loadedAfterWhole = (sym_col_loaded() == 0);
         if (ok) {
             unsigned char symKey[32] = {0};
             ok = sym_db_get_sym_key(db, 1, symKey, 32) == 32;
@@ -588,7 +587,7 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
             cc.table = "users"; cc.column = "password"; cc.keyMode = 0;
             cc.aesKey = (const char *) symKey; cc.aesKeyLen = 32;
             cc.mode = 0; cc.encodeType = 0; cc.keyVersion = 1;
-            SymColCrypto *ctx = sym_col_crypto_create_ex(&cc);
+            SymColCrypto *ctx = sym_col_create_with_config(&cc);
             ok = ok && ctx != nullptr;
             char *ct = ctx ? sym_col_encrypt(ctx, "hybrid-secret") : nullptr;
             ok = ok && ct != nullptr;
@@ -598,9 +597,9 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
                 p[0].type = SYM_PARAM_INT64; p[0].data = &id;
                 p[1].type = SYM_PARAM_TEXT; p[1].data = ct; p[1].len = (int) strlen(ct);
                 ok = ok && sym_db_exec(db, "CREATE TABLE users (id INTEGER, password TEXT)") == SYM_OK &&
-                     sym_db_bind_params(db, "INSERT INTO users VALUES (?, ?)", p, 2) == SYM_OK;
+                     sym_db_exec_typed_params(db, "INSERT INTO users VALUES (?, ?)", p, 2) == SYM_OK;
             }
-            if (ctx) sym_col_crypto_destroy(ctx);
+            if (ctx) sym_col_destroy(ctx);
             std::string raw = readAll23(dbPath("test_23_i"));
             bool noPlain = raw.find("hybrid-secret") == std::string::npos;
             bool noCt = ct == nullptr || raw.find(ct) == std::string::npos;
@@ -608,30 +607,30 @@ int run_test_23_encryption_layer(int *passed, int *failed) {
             db = nullptr;
 
             SymphonyDB *db2 = nullptr;
-            SymphonyError err2 = sym_db_open_ex(dbPath("test_23_i").c_str(), &hcfg, &db2);
+            SymphonyError err2 = sym_db_open_with_config(dbPath("test_23_i").c_str(), &hcfg, &db2);
             std::string stored;
             bool decryptOk = false;
             if (err2 == SYM_OK && db2) {
                 stored = queryScalar23(db2, "SELECT password FROM users WHERE id = 1");
-                SymColCrypto *ctx2 = sym_col_crypto_create_ex(&cc);
+                SymColCrypto *ctx2 = sym_col_create_with_config(&cc);
                 if (ctx2 && !stored.empty()) {
                     char *plain = sym_col_decrypt(ctx2, stored.c_str());
                     decryptOk = plain && strcmp(plain, "hybrid-secret") == 0;
-                    if (plain) sym_col_crypto_free_string(plain);
+                    if (plain) sym_free_string(plain);
                 }
-                if (ctx2) sym_col_crypto_destroy(ctx2);
+                if (ctx2) sym_col_destroy(ctx2);
                 sym_db_close(db2);
                 db2 = nullptr;
             }
             ok = ok && noPlain && noCt && err2 == SYM_OK && decryptOk;
         }
         if (db) sym_db_close(db);
-        if (ok && loadedAfterWhole && sym_col_crypto_loaded() == 0) {
+        if (ok && loadedAfterWhole && sym_col_loaded() == 0) {
             test_pass("23i: WHOLE_DB leaves SymphonyCrypto unloaded; HYBRID double-layer intact");
             (*passed)++;
         } else {
             std::printf("  ok=%d loadedBefore=%d loadedNow=%d\n",
-                        (int) ok, (int) whoLoadedBefore, sym_col_crypto_loaded());
+                        (int) ok, (int) whoLoadedBefore, sym_col_loaded());
             test_fail("23i: engine boundary test failed");
             (*failed)++;
         }

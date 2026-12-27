@@ -104,7 +104,7 @@ int run_test_21_rekey_backup(int *passed, int *failed) {
     cfg.master_key = K1;
     cfg.master_key_len = 32;
     db = nullptr;
-    ok = sym_db_create_ex(dbPath(dbName).c_str(), &cfg, 0, &db) == SYM_OK;
+    ok = sym_db_create_with_config(dbPath(dbName).c_str(), &cfg, 0, &db) == SYM_OK;
     if (ok) { sym_db_close(db); db = nullptr; }
     if (ok && sym_db_open(dbPath(dbName).c_str(), K1, 32, &db) == SYM_OK) {
         ok = sym_db_rekey(db, K2, 32) == SYM_OK;
@@ -115,9 +115,9 @@ int run_test_21_rekey_backup(int *passed, int *failed) {
     }
     SymEncryptConfig cfg2 = cfg;
     cfg2.master_key = K2;
-    errReopen = sym_db_open_ex(dbPath(dbName).c_str(), &cfg2, &db);
+    errReopen = sym_db_open_with_config(dbPath(dbName).c_str(), &cfg2, &db);
     if (db) { sym_db_close(db); db = nullptr; }
-    SymphonyError errStale = sym_db_open_ex(dbPath(dbName).c_str(), &cfg, &db);
+    SymphonyError errStale = sym_db_open_with_config(dbPath(dbName).c_str(), &cfg, &db);
     if (db) { sym_db_close(db); db = nullptr; }
     if (ok && errReopen == SYM_OK && errStale == SYM_ERR_KEY_MISMATCH) {
         test_pass("21c: rekey refreshes .sym master-key hash for open_ex");
@@ -167,7 +167,7 @@ int run_test_21_rekey_backup(int *passed, int *failed) {
     hcfg.master_key = K1;
     hcfg.master_key_len = 32;
     db = nullptr;
-    ok = sym_db_create_ex(src.c_str(), &hcfg, 0, &db) == SYM_OK;
+    ok = sym_db_create_with_config(src.c_str(), &hcfg, 0, &db) == SYM_OK;
     if (ok) {
         sym_db_exec(db, "CREATE TABLE users (id INTEGER, password TEXT)");
         sym_db_set_encrypted_column(db, "users", "password", 1, 2, nullptr);
@@ -175,7 +175,7 @@ int run_test_21_rekey_backup(int *passed, int *failed) {
         sym_db_close(db);
         db = nullptr;
     }
-    SymphonyError hyOpen = sym_db_open_ex(bak.c_str(), &hcfg, &db);
+    SymphonyError hyOpen = sym_db_open_with_config(bak.c_str(), &hcfg, &db);
     bool hyOk = false;
     if (hyOpen == SYM_OK && db) {
         SymEncryptedColumnInfo *cols = nullptr;

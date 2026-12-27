@@ -3,7 +3,7 @@
 // 编译为 C 代码，避免 C++ STL 头文件冲突
 //
 
-#include "SymColCrypto.h"
+#include "SymphonySQLite.h"
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
@@ -34,7 +34,7 @@ static void test_basic_encrypt_decrypt(void) {
     printf("\n=== 测试: 基础加解密 ===\n");
     
     // 使用内置密钥模式 (模式 2) 进行测试，不需要外部 PEM 密钥
-    SymColCrypto* ctx = sym_col_crypto_create("test_table", "test_col",
+    SymColCrypto* ctx = sym_col_create("test_table", "test_col",
                                               SYM_COL_KEYMODE_BUILTIN,
                                               NULL, NULL,
                                               NULL, NULL);
@@ -53,16 +53,16 @@ static void test_basic_encrypt_decrypt(void) {
     printf("[PASS] 解密结果正确\n");
     printf("明文: %s\n", decrypted);
     
-    sym_col_crypto_free_string(ciphertext);
-    sym_col_crypto_free_string(decrypted);
-    sym_col_crypto_destroy(ctx);
+    sym_free_string(ciphertext);
+    sym_free_string(decrypted);
+    sym_col_destroy(ctx);
     printf("✅ 基础加解密测试通过\n");
 }
 
 static void test_hmac_consistency(void) {
     printf("\n=== 测试: HMAC 一致性 ===\n");
     
-    SymColCrypto* ctx = sym_col_crypto_create("test_table", "test_col",
+    SymColCrypto* ctx = sym_col_create("test_table", "test_col",
                                               SYM_COL_KEYMODE_BUILTIN,
                                               NULL, NULL, NULL, NULL);
     assert(ctx != NULL);
@@ -86,17 +86,17 @@ static void test_hmac_consistency(void) {
     assert(strcmp(hmac1, hmac3) != 0);
     printf("[PASS] 不同文本产生不同 HMAC\n");
     
-    sym_col_crypto_free_string(hmac1);
-    sym_col_crypto_free_string(hmac2);
-    sym_col_crypto_free_string(hmac3);
-    sym_col_crypto_destroy(ctx);
+    sym_free_string(hmac1);
+    sym_free_string(hmac2);
+    sym_free_string(hmac3);
+    sym_col_destroy(ctx);
     printf("✅ HMAC 一致性测试通过\n");
 }
 
 static void test_random_iv(void) {
     printf("\n=== 测试: 随机 IV (同明文加密两次产生不同密文) ===\n");
     
-    SymColCrypto* ctx = sym_col_crypto_create("test_table", "test_col",
+    SymColCrypto* ctx = sym_col_create("test_table", "test_col",
                                               SYM_COL_KEYMODE_BUILTIN,
                                               NULL, NULL, NULL, NULL);
     assert(ctx != NULL);
@@ -116,17 +116,17 @@ static void test_random_iv(void) {
     assert(dec1 && dec2 && strcmp(dec1, dec2) == 0);
     printf("[PASS] 解密结果一致\n");
     
-    sym_col_crypto_free_string(cipher1);
-    sym_col_crypto_free_string(cipher2);
+    sym_free_string(cipher1);
+    sym_free_string(cipher2);
     // dec1/dec2 not needed for this test
-    sym_col_crypto_destroy(ctx);
+    sym_col_destroy(ctx);
     printf("✅ 随机 IV 测试通过\n");
 }
 
 static void test_tamper_detection(void) {
     printf("\n=== 测试: 篡改检测 ===\n");
     
-    SymColCrypto* ctx = sym_col_crypto_create("test_table", "test_col",
+    SymColCrypto* ctx = sym_col_create("test_table", "test_col",
                                               SYM_COL_KEYMODE_BUILTIN,
                                               NULL, NULL, NULL, NULL);
     assert(ctx != NULL);
@@ -144,8 +144,8 @@ static void test_tamper_detection(void) {
     assert(decrypted == NULL);
     printf("[PASS] 篡改后解密失败 (返回 NULL)\n");
     
-    sym_col_crypto_free_string(ciphertext);
-    sym_col_crypto_destroy(ctx);
+    sym_free_string(ciphertext);
+    sym_col_destroy(ctx);
     printf("✅ 篡改检测测试通过\n");
 }
 
@@ -153,21 +153,21 @@ static void test_error_handling(void) {
     printf("\n=== 测试: 错误处理 ===\n");
     
     // 1. 无效参数
-    SymColCrypto* ctx = sym_col_crypto_create(NULL, "col", 0, NULL, NULL, NULL, NULL);
+    SymColCrypto* ctx = sym_col_create(NULL, "col", 0, NULL, NULL, NULL, NULL);
     assert(ctx == NULL);
     printf("[PASS] NULL 表名返回 NULL\n");
     
-    ctx = sym_col_crypto_create("table", NULL, 0, NULL, NULL, NULL, NULL);
+    ctx = sym_col_create("table", NULL, 0, NULL, NULL, NULL, NULL);
     assert(ctx == NULL);
     printf("[PASS] NULL 列名返回 NULL\n");
     
     // 无效密钥模式
-    ctx = sym_col_crypto_create("table", "col", 999, NULL, NULL, NULL, NULL);
+    ctx = sym_col_create("table", "col", 999, NULL, NULL, NULL, NULL);
     assert(ctx == NULL);
     printf("[PASS] 无效密钥模式返回 NULL\n");
     
     // 错误信息获取
-    const char* err = sym_col_crypto_last_error(NULL);
+    const char* err = sym_col_last_error(NULL);
     assert(err != NULL && strstr(err, "Invalid") != NULL);
     printf("[PASS] 错误信息获取正常\n");
     
@@ -182,7 +182,7 @@ static void test_error_handling(void) {
 static void test_free_string(void) {
     printf("\n=== 测试: 字符串释放 ===\n");
     
-    SymColCrypto* ctx = sym_col_crypto_create("test", "col",
+    SymColCrypto* ctx = sym_col_create("test", "col",
                                               SYM_COL_KEYMODE_BUILTIN,
                                               NULL, NULL, NULL, NULL);
     assert(ctx != NULL);
@@ -191,24 +191,24 @@ static void test_free_string(void) {
     assert(enc != NULL);
     
     // 释放不应崩溃
-    sym_col_crypto_free_string(enc);
+    sym_free_string(enc);
     printf("[PASS] 字符串释放测试通过\n");
     
-    sym_col_crypto_destroy(ctx);
+    sym_col_destroy(ctx);
 }
 
 static void test_key_generate(void) {
     printf("\n=== 测试: 列密钥生成 ===\n");
     
-    int rc = sym_col_key_generate("key_test_table", "key_test_col");
+    int rc = sym_col_generate_key("key_test_table", "key_test_col");
     assert(rc == 0);
     printf("[PASS] 列密钥生成成功\n");
     
-    rc = sym_col_key_generate(NULL, "col");
+    rc = sym_col_generate_key(NULL, "col");
     assert(rc != 0);
     printf("[PASS] NULL 表名返回错误码\n");
     
-    rc = sym_col_key_generate("table", NULL);
+    rc = sym_col_generate_key("table", NULL);
     assert(rc != 0);
     printf("[PASS] NULL 列名返回错误码\n");
     
@@ -218,11 +218,11 @@ static void test_key_generate(void) {
 static void test_key_rotate(void) {
     printf("\n=== 测试: 列密钥轮换 ===\n");
     
-    int rc = sym_col_key_rotate("key_test_table", "key_test_col");
+    int rc = sym_col_rotate_key("key_test_table", "key_test_col");
     assert(rc == 0);
     printf("[PASS] 列密钥轮换成功\n");
     
-    rc = sym_col_key_rotate(NULL, "col");
+    rc = sym_col_rotate_key(NULL, "col");
     assert(rc != 0);
     printf("[PASS] NULL 表名返回错误码\n");
     
@@ -233,10 +233,10 @@ static void test_key_free(void) {
     printf("\n=== 测试: 列密钥释放 ===\n");
     
     // 不应崩溃，即使未生成过密钥
-    sym_col_key_free("key_test_table", "key_test_col");
+    sym_col_free_key("key_test_table", "key_test_col");
     printf("[PASS] 列密钥释放正常\n");
     
-    sym_col_key_free(NULL, NULL);
+    sym_col_free_key(NULL, NULL);
     printf("[PASS] NULL 参数释放正常\n");
     
     printf("✅ 列密钥释放测试通过\n");

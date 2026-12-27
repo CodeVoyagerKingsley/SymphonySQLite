@@ -83,7 +83,7 @@ int run_test_20_sql_injection(int *passed, int *failed) {
     tp.type = SYM_PARAM_TEXT;
     tp.data = "Eve";
     err = sym_db_exec_params(db, "INSERT INTO t (name) VALUES (?); DROP TABLE t", p1, 1);
-    SymphonyError err2 = sym_db_bind_params(db, "INSERT INTO t (name) VALUES (?); DROP TABLE t", &tp, 1);
+    SymphonyError err2 = sym_db_exec_typed_params(db, "INSERT INTO t (name) VALUES (?); DROP TABLE t", &tp, 1);
     rows = 0;
     sym_db_query(db, "SELECT name FROM t", countRowCallback, &rows, nullptr, nullptr, 0);
     if (err == SYM_ERR_SQL && err2 == SYM_ERR_SQL && rows == 3) {
@@ -156,7 +156,7 @@ int run_test_20_sql_injection(int *passed, int *failed) {
     idP.type = SYM_PARAM_INT64;
     idP.data = &idVal;
     SymParam nullParams[] = {idP, nullP};
-    err = sym_db_bind_params(db, "INSERT INTO t (id, name) VALUES (?, ?)", nullParams, 2);
+    err = sym_db_exec_typed_params(db, "INSERT INTO t (id, name) VALUES (?, ?)", nullParams, 2);
     std::string nullVal;
     if (err == SYM_OK) {
         sym_db_query(db, "SELECT name FROM t WHERE id = 99",
@@ -179,7 +179,7 @@ int run_test_20_sql_injection(int *passed, int *failed) {
     bigParams[1].type = SYM_PARAM_TEXT;
     bigParams[1].data = big.c_str();
     bigParams[1].len = (int)big.size();
-    err = sym_db_bind_params(db, "INSERT INTO t (id, data) VALUES (?, ?)", bigParams, 2);
+    err = sym_db_exec_typed_params(db, "INSERT INTO t (id, data) VALUES (?, ?)", bigParams, 2);
     std::string got;
     if (err == SYM_OK) {
         sym_db_query(db, "SELECT data FROM t WHERE id = 100",

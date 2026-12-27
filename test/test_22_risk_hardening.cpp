@@ -167,7 +167,7 @@ int run_test_22_risk_hardening(int *passed, int *failed) {
     sp[1].type = SYM_PARAM_TEXT;
     sp[1].data = marker.c_str();
     sp[1].len = (int) marker.size();
-    ok = ok && sym_db_bind_params(db, "INSERT INTO secrets22 (id, v) VALUES (?, ?)", sp, 2) == SYM_OK;
+    ok = ok && sym_db_exec_typed_params(db, "INSERT INTO secrets22 (id, v) VALUES (?, ?)", sp, 2) == SYM_OK;
     std::string back = queryScalar22(db, "SELECT v FROM secrets22 WHERE id = 1");
     std::string journal = queryScalar22(db, "PRAGMA journal_mode");
     std::string walPath = dbPath(dbName) + "-wal";

@@ -57,7 +57,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - **SIMD 加速** — SSE4.2 / AVX2（与 CMake 开关对齐）
 - **mmap 内存映射 I/O** — 可配置
 - **数据库管理** — 在线备份、密钥更换
-- **纯 C ABI** — 76 个导出函数，任何语言可调用
+- **纯 C ABI** — 88 个导出函数（含旧命名兼容别名），任何语言可调用
 - **30 项 CTest 全绿** — 24 组独立功能测试可执行 + 汇总入口 + 9 项列加密测试 + 4 项冒烟测试（`smoke_*`，支持 `ctest -L smoke` 快速主干验证）
 
 ### 性能
@@ -130,7 +130,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 | 1       | `sym_db_create/open_encrypted`     | 随机生成，RSA 公钥加密后存 `<db>.key` 文件  | `storageDir/private.pem`             |
 | 2       | `sym_db_create/open_builtin`       | 同上                                        | 编译进库（XOR 混淆 blob）或外部 PEM   |
 | 3       | `sym_db_create/open_with_pem`      | 同上                                        | 调用方外部传入 PEM                    |
-| 4       | `sym_db_create_ex/open_ex`（key_mode=4） | PBKDF2-HMAC-SHA512 主密码 → KEK 包装 DEK_mc/DEK_sym（`.sym` v2） | 无（KEK 在内存，`sym_db_lock` 清零） |
+| 4       | `sym_db_create_with_config/open_ex`（key_mode=4） | PBKDF2-HMAC-SHA512 主密码 → KEK 包装 DEK_mc/DEK_sym（`.sym` v2） | 无（KEK 在内存，`sym_db_lock` 清零） |
 
 ### 加密模式（ADR-013，`SymEncryptMode`）
 
@@ -199,7 +199,7 @@ cfg.mode = SYM_MODE_HYBRID;
 cfg.master_key = "0123456789abcdef0123456789abcdef";
 cfg.master_key_len = 32;
 
-sym_db_create_ex("mydata.db", &cfg, 0, &db);  // key_mode=0：主密钥即 AES 密钥
+sym_db_create_with_config("mydata.db", &cfg, 0, &db);  // key_mode=0：主密钥即 AES 密钥
 sym_db_exec(db, "INSERT INTO t VALUES (1, 'hello')");
 
 // 登记列级加密元数据到 _sym_enc_meta（配合 sym_col_* 使用）
@@ -207,7 +207,7 @@ sym_db_set_encrypted_column(db, "users", "password", 1, 2, NULL);
 sym_db_close(db);
 
 // 重新打开：自动读取 .sym 识别模式与校验主密钥，无需额外配置
-sym_db_open_ex("mydata.db", &cfg, &db);
+sym_db_open_with_config("mydata.db", &cfg, &db);
 SymEncryptMode m = sym_db_get_encrypt_mode(db);  // SYM_MODE_HYBRID
 
 // 枚举加密列/表信息
@@ -293,14 +293,14 @@ sym_db_create_builtin("mydata.db", &db);
 
 ## 导出函数
 
-共 64 个 C ABI 导出函数（索引由 `scripts/gen_api_docs.py` 生成，可用 `scripts/query_docs.py` 查询）：
+共 88 个 C ABI 导出函数（canonical API + deprecated 兼容别名；`SymphonySQLite.h` 为唯一公共入口并已包含 `SymColCrypto.h`，C/C++ 均可用，索引由 `scripts/gen_api_docs.py` 生成，可用 `scripts/query_docs.py` 查询）：
 
 | 类别                 | 函数                                                                                                     |
 | -------------------- | -------------------------------------------------------------------------------------------------------- |
 | 生命周期             | `sym_db_open` `sym_db_close` `sym_db_create_encrypted` `sym_db_open_encrypted` `sym_db_create_builtin` `sym_db_open_builtin` `sym_db_open_builtin_with_key` `sym_db_create_with_pem` `sym_db_open_with_pem` |
-| 加密模式自描述       | `sym_db_create_ex` `sym_db_open_ex` `sym_db_get_encrypt_mode` `sym_db_set_encrypted_column` `sym_db_list_encrypted_columns` `sym_free_encrypted_columns` |
-| 密钥生命周期机制     | `sym_db_change_password` `sym_db_lock` `sym_db_unlock` `sym_db_is_locked` `sym_db_rotate_sym_key` `sym_db_get_sym_key` `sym_db_current_sym_key_version` `sym_lock_memory` `sym_unlock_memory` `sym_secure_memcmp` |
-| SQL 执行             | `sym_db_exec` `sym_db_exec_params` `sym_db_bind_params`                                                  |
+| 加密模式自描述       | `sym_db_create_with_config` `sym_db_open_with_config` `sym_db_get_encrypt_mode` `sym_db_set_encrypted_column` `sym_db_list_encrypted_columns` `sym_free_encrypted_columns` |
+| 密钥生命周期机制     | `sym_db_change_password` `sym_db_lock` `sym_db_unlock` `sym_db_is_locked` `sym_db_rotate_sym_key` `sym_db_get_sym_key` `sym_db_get_sym_key_version` `sym_lock_memory` `sym_unlock_memory` `sym_secure_memcmp` |
+| SQL 执行             | `sym_db_exec` `sym_db_exec_params` `sym_db_exec_typed_params`                                                  |
 | 注入防护与错误控制   | `sym_sql_escape_like` `sym_db_set_error_detail` `sym_db_last_error_code` `sym_db_last_error`           |
 | 查询                 | `sym_db_query` `sym_db_query_params` `sym_async_query` `sym_async_query_batch` `sym_query_progress` `sym_query_row_count` `sym_query_col_count` `sym_query_get` `sym_query_col_name` `sym_query_free` |
 | 异步写入             | `sym_async_start` `sym_async_submit` `sym_async_stop` `sym_async_pending`                               |
@@ -309,7 +309,9 @@ sym_db_create_builtin("mydata.db", &db);
 | Schema               | `sym_db_set_schema` `sym_db_get_schema_version`                                                         |
 | 数据库管理           | `sym_db_rekey` `sym_db_backup`                                                                          |
 | mmap / SIMD / 版本   | `sym_db_set_mmap_size` `sym_db_get_mmap_size` `sym_has_simd` `sym_version`                              |
-| 列级加密             | `sym_col_crypto_create` `sym_col_crypto_create_ex` `sym_col_crypto_destroy` `sym_col_crypto_loaded` `sym_col_encrypt` `sym_col_decrypt` `sym_col_hmac` `sym_col_crypto_free_string` `sym_col_crypto_last_error` `sym_col_key_generate` `sym_col_key_rotate` `sym_col_key_free` `sym_col_error_string` |
+| 列级加密             | `sym_col_create` `sym_col_create_with_config` `sym_col_destroy` `sym_col_loaded` `sym_col_encrypt` `sym_col_decrypt` `sym_col_hmac` `sym_free_string` `sym_col_last_error` `sym_col_generate_key` `sym_col_rotate_key` `sym_col_free_key` `sym_col_error_string` |
+
+> **API 命名规范（ADR-018）**：公开函数统一 `sym_<domain>_<verb>[_<object>]`，类型使用 `Sym*`（历史 `SymphonyDB`/`SymphonyError` 保留为例外）。旧名 `sym_db_bind_params` / `sym_db_create_ex` / `sym_db_open_ex` / `sym_db_current_sym_key_version` / `sym_col_crypto_*` / `sym_col_key_*` 仍作为 deprecated 兼容别名导出，新代码请使用上表 canonical 名称；列加密字符串建议统一用 `sym_free_string` 释放。
 
 ---
 
@@ -317,8 +319,8 @@ sym_db_create_builtin("mydata.db", &db);
 
 依据 `SymphonySpec/Audit/SQL 注入审计2026-11-02.md` 中适用于 SQLite 的条目加固：
 
-- **raw 接口信任边界**：`sym_db_exec` 允许执行任意 SQL（DDL/迁移需要），**SQL 文本位严禁拼接用户输入**；所有用户输入必须走 `sym_db_exec_params` 或 `sym_db_bind_params`（TEXT/INT64/DOUBLE/BLOB/NULL 类型化绑定）。
-- **堆叠查询默认禁用**：`sym_db_exec` / `sym_db_exec_params` / `sym_db_bind_params` 均通过 `sqlite3_prepare_v2` + `pzTail` 单语句门禁，`'; DROP TABLE ...'` 返回 `SYM_ERR_SQL`。
+- **raw 接口信任边界**：`sym_db_exec` 允许执行任意 SQL（DDL/迁移需要），**SQL 文本位严禁拼接用户输入**；所有用户输入必须走 `sym_db_exec_params` 或 `sym_db_exec_typed_params`（TEXT/INT64/DOUBLE/BLOB/NULL 类型化绑定）。
+- **堆叠查询默认禁用**：`sym_db_exec` / `sym_db_exec_params` / `sym_db_exec_typed_params` 均通过 `sqlite3_prepare_v2` + `pzTail` 单语句门禁，`'; DROP TABLE ...'` 返回 `SYM_ERR_SQL`。
 - **LIKE 通配符转义**：`sym_sql_escape_like(input, '\\')` 转义 `%` / `_` / `\`，返回 `malloc` 串，用 `sym_free_string` 释放；查询使用 `... LIKE ? ESCAPE '\'`。
 - **错误信息脱敏**：`sym_db_set_error_detail(1)` 开启后 `sym_db_last_error()` 仅返回通用错误码描述，不泄露 SQL/表名/库结构；`sym_db_last_error_code()` 返回 `SymphonyError` 数值（默认级别 0 为详细模式）。
 

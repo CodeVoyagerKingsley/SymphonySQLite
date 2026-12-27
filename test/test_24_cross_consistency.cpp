@@ -179,14 +179,14 @@ int run_test_24_cross_consistency(int *passed, int *failed) {
     cfg.master_key_len = 32;
 
     SymphonyDB *symDb = nullptr;
-    bool sidecarOk = sym_db_create_ex(dbPath(symDbName).c_str(), &cfg, 0, &symDb) == SYM_OK &&
+    bool sidecarOk = sym_db_create_with_config(dbPath(symDbName).c_str(), &cfg, 0, &symDb) == SYM_OK &&
                      symDb != nullptr && seedCrossData(symDb);
     if (symDb) {
         sym_db_close(symDb);
         symDb = nullptr;
     }
     if (sidecarOk) {
-        sidecarOk = sym_db_open_ex(dbPath(symDbName).c_str(), &cfg, &symDb) == SYM_OK && symDb != nullptr;
+        sidecarOk = sym_db_open_with_config(dbPath(symDbName).c_str(), &cfg, &symDb) == SYM_OK && symDb != nullptr;
     }
     bool sidecarDumpOk = false;
     std::string sidecarHash = sidecarOk ? sha256Hex(buildLogicalDump(symDb, &sidecarDumpOk)) : std::string();

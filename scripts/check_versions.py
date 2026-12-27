@@ -88,11 +88,18 @@ def main() -> int:
     if 'SYMPHONY_EXPECTED_VERSION="${PROJECT_VERSION}"' not in cmake:
         errors.append("CMakeLists.txt does not inject SYMPHONY_EXPECTED_VERSION from PROJECT_VERSION")
 
-    # 公共头导出符号
-    header = (ROOT / "include" / "SymphonySQLite.h").read_text(encoding="utf-8", errors="replace")
-    exported = extract_exported_symbols(header)
+    # 公共头导出符号（SymphonySQLite.h 为唯一入口并包含 SymColCrypto.h）
+    exported = set()
+    for header_name in ("SymphonySQLite.h", "SymColCrypto.h"):
+        header_path = ROOT / "include" / header_name
+        if not header_path.exists():
+            errors.append(f"Public header not found: include/{header_name}")
+            continue
+        header_text = header_path.read_text(encoding="utf-8", errors="replace")
+        exported.update(extract_exported_symbols(header_text))
+    exported = sorted(exported)
     if not exported:
-        errors.append("No SYMPHONYSQLITE_EXPORT sym_* symbols found in include/SymphonySQLite.h")
+        errors.append("No SYMPHONYSQLITE_EXPORT sym_* symbols found in public headers")
 
     # docs/api_index.json 为文档 job 生成产物（仓库内可能不存在）
     api_index_path = ROOT / "docs" / "api_index.json"

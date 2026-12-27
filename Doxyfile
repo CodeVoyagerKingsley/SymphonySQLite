@@ -8,7 +8,7 @@ PROJECT_BRIEF          = "高性能 SQLite 加密封装库：AES-256 + RSA-4096 
 OUTPUT_DIRECTORY       = docs
 CREATE_SUBDIRS         = NO
 
-INPUT                  = include/SymphonySQLite.h
+INPUT                  = include/SymphonySQLite.h include/SymColCrypto.h
 FILE_PATTERNS          = *.h
 RECURSIVE              = NO
 EXCLUDE_PATTERNS       = */3rdparty/* */test/* */Example/* */tools/*

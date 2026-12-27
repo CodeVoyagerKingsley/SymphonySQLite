@@ -5,10 +5,14 @@
 #ifndef SYMPHONYSQLITE_H
 #define SYMPHONYSQLITE_H
 
-#include <cstdint>
-#include <cstddef>
+#include <stdint.h>
+#include <stddef.h>
 
 #include "SymphonySQLiteExport.h"
+#include "SymColCrypto.h"
+
+// 公共 C ABI 入口（列级加密 API 由 SymColCrypto.h 提供，已在上方 include）。
+// 命名规范见 SymphonySpec ADR-018；旧 API 名称保留为 deprecated 兼容别名。
 
 #ifdef __cplusplus
 extern "C" {
@@ -171,7 +175,7 @@ typedef struct {
  * @param paramCount 参数个数
  * @return SYM_OK 成功，非零失败
  */
-SYMPHONYSQLITE_EXPORT SymphonyError sym_db_bind_params(
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_typed_params(
     SymphonyDB *db,
     const char *sql,
     const SymParam *params,
@@ -313,55 +317,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_backup(
     const char *backupPath
 );
 
-// ============================================================
-// 列级加密（动态加载 SymphonyCrypto）
-// ============================================================
-
-#if defined(SYMPHONY_HAS_COL_CRYPTO)
-
-// 密钥模式（与 SymphonyCrypto 保持一致）
-typedef enum {
-    SYM_COL_KEYMODE_PLAIN = 0,        // 模式 0：直接传入对称密钥
-    SYM_COL_KEYMODE_LOCAL_PEM = 1,    // 模式 1：本地 PEM 密钥对目录
-    SYM_COL_KEYMODE_BUILTIN = 2,      // 模式 2：内置硬编码密钥对
-    SYM_COL_KEYMODE_EXTERNAL_PEM = 3  // 模式 3：外部传入 PEM 字符串
-} SymColKeyMode;
-
-// 不透明句柄
-typedef struct SymColCrypto SymColCrypto;
-
-// 生命周期管理
-SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create(
-    const char* table,
-    const char* column,
-    int keyMode,
-    const char* publicKeyPEM,
-    const char* privateKeyPEM,
-    const char* storageDir,
-    const char* password
-);
-
-SYMPHONYSQLITE_EXPORT void sym_col_crypto_destroy(SymColCrypto* ctx);
-
-// 加解密操作
-SYMPHONYSQLITE_EXPORT char* sym_col_encrypt(SymColCrypto* ctx, const char* plaintext);
-SYMPHONYSQLITE_EXPORT char* sym_col_decrypt(SymColCrypto* ctx, const char* ciphertext_b64);
-
-// HMAC 索引（用于等值查询）
-SYMPHONYSQLITE_EXPORT char* sym_col_hmac(SymColCrypto* ctx, const char* plaintext);
-
-// 释放加解密返回的字符串
-SYMPHONYSQLITE_EXPORT void sym_col_crypto_free_string(char* str);
-
-// 密钥管理
-SYMPHONYSQLITE_EXPORT int sym_col_key_generate(const char* table, const char* column);
-SYMPHONYSQLITE_EXPORT int sym_col_key_rotate(const char* table, const char* column);
-SYMPHONYSQLITE_EXPORT void sym_col_key_free(const char* table, const char* column);
-
-// 错误信息
-SYMPHONYSQLITE_EXPORT const char* sym_col_crypto_last_error(SymColCrypto* ctx);
-
-#endif // SYMPHONY_HAS_COL_CRYPTO
+// 列级加密 API 见 SymColCrypto.h（已由本头文件包含）。
 
 // ============================================================
 // 加密模式自描述（ADR-013：.sym sidecar + _sym_enc_meta 系统表）
@@ -393,7 +349,7 @@ typedef struct {
 } SymEncryptedColumnInfo;
 
 /** 创建带 .sym 自描述元数据的数据库（配合 key_mode 选择底层创建入口） */
-SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_ex(
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_with_config(
     const char *path,
     const SymEncryptConfig *config,
     int key_mode,
@@ -401,7 +357,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_ex(
 );
 
 /** 按 .sym 自动识别模式并打开；无 .sym 时按旧库 MODE_WHOLE_DB 兼容打开 */
-SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_ex(
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_with_config(
     const char *path,
     const SymEncryptConfig *config,
     SymphonyDB **outDB
@@ -476,7 +432,7 @@ SYMPHONYSQLITE_EXPORT int sym_db_get_sym_key(
 );
 
 /** 获取当前生效的 DEK_sym 版本号 */
-SYMPHONYSQLITE_EXPORT int sym_db_current_sym_key_version(SymphonyDB *db);
+SYMPHONYSQLITE_EXPORT int sym_db_get_sym_key_version(SymphonyDB *db);
 
 /** 锁定内存页（Windows VirtualLock / POSIX mlock）；可选机制 API，上层按需调用；0=成功 */
 SYMPHONYSQLITE_EXPORT int sym_lock_memory(void *addr, size_t len);
@@ -505,6 +461,36 @@ SYMPHONYSQLITE_EXPORT int sym_db_last_error_code(SymphonyDB *db);
 // ============================================================
 
 SYMPHONYSQLITE_EXPORT const char *sym_db_last_error(SymphonyDB *db);
+
+// ============================================================
+// 兼容别名（deprecated）：保留旧符号与 ABI 兼容，新代码请使用 canonical API
+// ============================================================
+
+/** @deprecated Use sym_db_exec_typed_params() */
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_bind_params(
+    SymphonyDB *db,
+    const char *sql,
+    const SymParam *params,
+    int paramCount
+);
+
+/** @deprecated Use sym_db_create_with_config() */
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_ex(
+    const char *path,
+    const SymEncryptConfig *config,
+    int key_mode,
+    SymphonyDB **outDB
+);
+
+/** @deprecated Use sym_db_open_with_config() */
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_ex(
+    const char *path,
+    const SymEncryptConfig *config,
+    SymphonyDB **outDB
+);
+
+/** @deprecated Use sym_db_get_sym_key_version() */
+SYMPHONYSQLITE_EXPORT int sym_db_current_sym_key_version(SymphonyDB *db);
 
 #ifdef __cplusplus
 }

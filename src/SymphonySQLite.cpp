@@ -1114,7 +1114,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_params(
 // 类型化参数绑定（扩展 sym_db_exec_params，支持 INT64/DOUBLE/BLOB/NULL）
 // ============================================================
 
-SYMPHONYSQLITE_EXPORT SymphonyError sym_db_bind_params(
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_typed_params(
     SymphonyDB *db,
     const char *sql,
     const SymParam *params,
@@ -1173,6 +1173,12 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_bind_params(
     }
 
     return SYM_OK;
+}
+
+// 兼容别名（deprecated）：旧符号 sym_db_bind_params 保留，新代码请用 sym_db_exec_typed_params
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_bind_params(
+    SymphonyDB *db, const char *sql, const SymParam *params, int paramCount) {
+    return sym_db_exec_typed_params(db, sql, params, paramCount);
 }
 
 // ============================================================
@@ -2205,7 +2211,7 @@ static SymphonyError openPasswordDb(const char *path, const SymEncryptConfig *co
     return SYM_OK;
 }
 
-SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_ex(
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_with_config(
     const char *path, const SymEncryptConfig *config, int key_mode, SymphonyDB **outDB) {
     if (!path || !outDB || key_mode < 0 || key_mode > 4) return SYM_ERR_INTERNAL;
     SymEncryptConfig defaultCfg = {};
@@ -2264,7 +2270,13 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_ex(
     return SYM_OK;
 }
 
-SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_ex(
+// 兼容别名（deprecated）：旧符号 sym_db_create_ex 保留，新代码请用 sym_db_create_with_config
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_ex(
+    const char *path, const SymEncryptConfig *config, int key_mode, SymphonyDB **outDB) {
+    return sym_db_create_with_config(path, config, key_mode, outDB);
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_with_config(
     const char *path, const SymEncryptConfig *config, SymphonyDB **outDB) {
     if (!path || !outDB) return SYM_ERR_INTERNAL;
     SymEncryptConfig defaultCfg = {};
@@ -2340,6 +2352,12 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_ex(
     }
     *outDB = db;
     return SYM_OK;
+}
+
+// 兼容别名（deprecated）：旧符号 sym_db_open_ex 保留，新代码请用 sym_db_open_with_config
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_ex(
+    const char *path, const SymEncryptConfig *config, SymphonyDB **outDB) {
+    return sym_db_open_with_config(path, config, outDB);
 }
 
 SYMPHONYSQLITE_EXPORT SymEncryptMode sym_db_get_encrypt_mode(SymphonyDB *db) {
@@ -2635,8 +2653,13 @@ SYMPHONYSQLITE_EXPORT int sym_db_get_sym_key(
     return -1;
 }
 
-SYMPHONYSQLITE_EXPORT int sym_db_current_sym_key_version(SymphonyDB *db) {
+SYMPHONYSQLITE_EXPORT int sym_db_get_sym_key_version(SymphonyDB *db) {
     return db ? db->symKeyVersion : -1;
+}
+
+// 兼容别名（deprecated）：旧符号 sym_db_current_sym_key_version 保留
+SYMPHONYSQLITE_EXPORT int sym_db_current_sym_key_version(SymphonyDB *db) {
+    return sym_db_get_sym_key_version(db);
 }
 
 SYMPHONYSQLITE_EXPORT int sym_lock_memory(void *addr, size_t len) {

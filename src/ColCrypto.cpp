@@ -3,7 +3,7 @@
 // 列级加密实现：桥接公共 API 与动态加载适配层
 //
 
-#include "SymColCrypto.h"
+#include "SymphonySQLite.h"
 #include "ColCryptoAdapter.h"
 #include <stdlib.h>
 #include <string.h>
@@ -80,15 +80,15 @@ static SymColCrypto* col_crypto_create_internal(const SymColCryptoConfig* cfg) {
     return ctx;
 }
 
-SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create_ex(const SymColCryptoConfig* cfg) {
+SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_create_with_config(const SymColCryptoConfig* cfg) {
     return col_crypto_create_internal(cfg);
 }
 
-SYMPHONYSQLITE_EXPORT int sym_col_crypto_loaded(void) {
+SYMPHONYSQLITE_EXPORT int sym_col_loaded(void) {
     return col_crypto_loaded();
 }
 
-SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create(
+SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_create(
     const char* table,
     const char* column,
     int keyMode,
@@ -111,7 +111,7 @@ SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create(
     return col_crypto_create_internal(&cfg);
 }
 
-SYMPHONYSQLITE_EXPORT void sym_col_crypto_destroy(SymColCrypto* ctx) {
+SYMPHONYSQLITE_EXPORT void sym_col_destroy(SymColCrypto* ctx) {
     if (!ctx) return;
     
     if (ctx->adapter) {
@@ -161,7 +161,7 @@ static ColCryptoAdapter* col_crypto_key_adapter_create(const char* table, const 
     return adapter;
 }
 
-SYMPHONYSQLITE_EXPORT int sym_col_key_generate(const char* table, const char* column) {
+SYMPHONYSQLITE_EXPORT int sym_col_generate_key(const char* table, const char* column) {
     if (!table || !column) return SYM_COL_ERR_INVALID_PARAM;
     
     ColCryptoAdapter* adapter = col_crypto_key_adapter_create(table, column);
@@ -174,7 +174,7 @@ SYMPHONYSQLITE_EXPORT int sym_col_key_generate(const char* table, const char* co
     return SYM_COL_OK;
 }
 
-SYMPHONYSQLITE_EXPORT int sym_col_key_rotate(const char* table, const char* column) {
+SYMPHONYSQLITE_EXPORT int sym_col_rotate_key(const char* table, const char* column) {
     if (!table || !column) return SYM_COL_ERR_INVALID_PARAM;
     
     // 轮换 = 生成新版本的列密钥，旧版本保留以解密历史密文
@@ -186,21 +186,58 @@ SYMPHONYSQLITE_EXPORT int sym_col_key_rotate(const char* table, const char* colu
     return SYM_COL_OK;
 }
 
-SYMPHONYSQLITE_EXPORT void sym_col_key_free(const char* table, const char* column) {
+SYMPHONYSQLITE_EXPORT void sym_col_free_key(const char* table, const char* column) {
     // 本层不缓存持久化密钥，无需释放资源。
     // 调用方应自行决定何时从 _sym_col_keys 删除旧版本密钥记录。
     (void)table; (void)column;
 }
 
-SYMPHONYSQLITE_EXPORT void sym_col_crypto_free_string(char* str) {
-    if (str) {
-        free(str);
-    }
-}
-
-SYMPHONYSQLITE_EXPORT const char* sym_col_crypto_last_error(SymColCrypto* ctx) {
+SYMPHONYSQLITE_EXPORT const char* sym_col_last_error(SymColCrypto* ctx) {
     if (!ctx || !ctx->adapter) {
         return "Invalid column crypto context";
     }
     return col_crypto_last_error(ctx->adapter);
+}
+
+// ============================================================
+// 兼容别名（deprecated）：保留旧符号与 ABI 兼容，新代码请使用 canonical sym_col_* API
+// ============================================================
+
+SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create(
+    const char* table, const char* column, int keyMode,
+    const char* publicKeyPEM, const char* privateKeyPEM,
+    const char* storageDir, const char* password) {
+    return sym_col_create(table, column, keyMode, publicKeyPEM, privateKeyPEM, storageDir, password);
+}
+
+SYMPHONYSQLITE_EXPORT SymColCrypto* sym_col_crypto_create_ex(const SymColCryptoConfig* cfg) {
+    return sym_col_create_with_config(cfg);
+}
+
+SYMPHONYSQLITE_EXPORT int sym_col_crypto_loaded(void) {
+    return sym_col_loaded();
+}
+
+SYMPHONYSQLITE_EXPORT void sym_col_crypto_destroy(SymColCrypto* ctx) {
+    sym_col_destroy(ctx);
+}
+
+SYMPHONYSQLITE_EXPORT void sym_col_crypto_free_string(char* str) {
+    sym_free_string(str);
+}
+
+SYMPHONYSQLITE_EXPORT const char* sym_col_crypto_last_error(SymColCrypto* ctx) {
+    return sym_col_last_error(ctx);
+}
+
+SYMPHONYSQLITE_EXPORT int sym_col_key_generate(const char* table, const char* column) {
+    return sym_col_generate_key(table, column);
+}
+
+SYMPHONYSQLITE_EXPORT int sym_col_key_rotate(const char* table, const char* column) {
+    return sym_col_rotate_key(table, column);
+}
+
+SYMPHONYSQLITE_EXPORT void sym_col_key_free(const char* table, const char* column) {
+    sym_col_free_key(table, column);
 }

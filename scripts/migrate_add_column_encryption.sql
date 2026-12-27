@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS _sym_col_keys (
 );
 
 -- 创建索引加速查询
-CREATE INDEX IF NOT EXISTS idx_sym_col_keys_table_column 
+CREATE INDEX IF NOT EXISTS idx_sym_col_keys_table_column
     ON _sym_col_keys(table_name, column_name);
 
 -- ============================================================
@@ -41,7 +41,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_pwd_hmac ON users(pwd_hmac);
 -- 注意：需要先初始化列加密上下文，然后批量更新
 -- 示例伪代码：
 /*
-SymColCrypto* ctx = sym_col_crypto_create("users", "password", 
+SymColCrypto* ctx = sym_col_create("users", "password",
                                           SYM_COL_KEYMODE_EXTERNAL_PEM,
                                           pub_pem, priv_pem, NULL, NULL);
 
@@ -54,23 +54,23 @@ sqlite3_prepare_v2(db, "UPDATE users SET password_enc = ?, pwd_hmac = ? WHERE id
 while (sqlite3_step(stmt_select) == SQLITE_ROW) {
     int id = sqlite3_column_int(stmt_select, 0);
     const char* plain = (const char*)sqlite3_column_text(stmt_select, 1);
-    
+
     char* enc = sym_col_encrypt(ctx, plain);
     char* hmac = sym_col_hmac(ctx, plain);
-    
+
     sqlite3_bind_text(stmt_update, 1, enc, -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt_update, 2, hmac, -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(stmt_update, 3, id);
     sqlite3_step(stmt_update);
     sqlite3_reset(stmt_update);
-    
-    sym_col_crypto_free_string(enc);
-    sym_col_crypto_free_string(hmac);
+
+    sym_free_string(enc);
+    sym_free_string(hmac);
 }
 
 sqlite3_finalize(stmt_select);
 sqlite3_finalize(stmt_update);
-sym_col_crypto_destroy(ctx);
+sym_col_destroy(ctx);
 */
 
 -- ============================================================
@@ -89,14 +89,14 @@ ALTER TABLE TABLE_NAME ADD COLUMN ENC_COL_NAME TEXT;
 ALTER TABLE TABLE_NAME ADD COLUMN HMAC_COL_NAME CHAR(64);
 
 -- 2. 创建唯一索引
-CREATE UNIQUE INDEX IF NOT EXISTS idx_TABLE_NAME_HMAC_COL_NAME 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_TABLE_NAME_HMAC_COL_NAME
     ON TABLE_NAME(HMAC_COL_NAME);
 
 -- 3. 批量迁移数据（需配合应用层代码执行）
 -- 参见上方伪代码示例
 
 -- 4. 验证迁移结果
-SELECT COUNT(*) as total, 
+SELECT COUNT(*) as total,
        SUM(CASE WHEN ENC_COL_NAME IS NOT NULL THEN 1 ELSE 0 END) as encrypted,
        SUM(CASE WHEN HMAC_COL_NAME IS NOT NULL THEN 1 ELSE 0 END) as has_hmac
 FROM TABLE_NAME;
@@ -109,7 +109,7 @@ FROM TABLE_NAME;
 -- 创建解密视图（仅供管理员/调试使用，生产环境建议通过应用层解密）
 /*
 CREATE VIEW v_users_decrypted AS
-SELECT 
+SELECT
     id,
     name,
     sym_col_decrypt('users', 'password', password_enc) AS password,
@@ -168,7 +168,7 @@ DELETE FROM _sym_col_keys WHERE table_name='users' AND column_name='password';
 -- ============================================================
 
 -- 验证加密列完整性
-SELECT 
+SELECT
     'users' as table_name,
     'password' as column_name,
     COUNT(*) as total_rows,

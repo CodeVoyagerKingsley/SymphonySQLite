@@ -1,4 +1,4 @@
-// Fuzz harness: .sym sidecar parser / sym_db_open_ex
+// Fuzz harness: .sym sidecar parser / sym_db_open_with_config
 // Nightly-only libFuzzer target (BUILD_FUZZERS=ON, Linux Clang + ASan).
 #include "SymphonySQLite.h"
 
@@ -37,7 +37,7 @@ struct SidecarFuzzEnv {
         cfg.kdf_iterations = 1;
 
         SymphonyDB *db = nullptr;
-        SymphonyError err = sym_db_create_ex(dbPath.string().c_str(), &cfg, 4, &db);
+        SymphonyError err = sym_db_create_with_config(dbPath.string().c_str(), &cfg, 4, &db);
         if (db) sym_db_close(db);
         ready = (err == SYM_OK) && fs::exists(symPath);
     }
@@ -70,7 +70,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     cfg.kdf_iterations = 1;
 
     SymphonyDB *db = nullptr;
-    SymphonyError err = sym_db_open_ex(e.dbPath.string().c_str(), &cfg, &db);
+    SymphonyError err = sym_db_open_with_config(e.dbPath.string().c_str(), &cfg, &db);
     if (db) sym_db_close(db);
     (void) err;
     return 0;

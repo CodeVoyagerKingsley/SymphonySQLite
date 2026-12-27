@@ -66,7 +66,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     sp.type = SYM_PARAM_TEXT;
     sp.data = params[0];
     sp.len = static_cast<int>(size);
-    sym_db_bind_params(db, "SELECT id FROM fuzz_items WHERE name = ?", &sp, 1);
+    sym_db_exec_typed_params(db, "SELECT id FROM fuzz_items WHERE name = ?", &sp, 1);
 
     char escape = size > 0 ? static_cast<char>(data[0]) : '\\';
     char *escaped = sym_sql_escape_like(text.c_str(), escape);
