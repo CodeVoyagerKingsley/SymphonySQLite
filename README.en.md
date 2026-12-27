@@ -347,7 +347,7 @@ Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
   - Static analysis (Linux): clang-tidy (`clang-analyzer-*` + `bugprone-*`) and cppcheck (error/warning) compared against `ci/baselines/*.json` to block only new serious findings; `scripts/check_versions.py` validates version and API index consistency
   - Local `.githooks/pre-commit` formats staged C/C++ with clang-format only (`git config core.hooksPath .githooks`; no compilation or tests)
   - Nightly (schedule / workflow_dispatch only, Linux): Mull mutation testing + libFuzzer/ASan fuzzing (`.sym` parser and parameter binding), no hard gate initially; no Windows/macOS mutation or fuzzing
-  - Build artifacts uploaded per chain (chain name + commit sha, 7-day retention); Doxygen API documentation and `docs/api_index.json` uploaded as docs artifact (7-day retention)
+  - Build artifacts uploaded per chain (chain name + commit sha, 7-day retention); Doxygen API documentation and `docs/api_index.json` uploaded as docs artifact (7-day retention); on push to master/main, Doxygen HTML is deployed to GitHub Pages (Source=GitHub Actions) at `https://codevoyagerkingsley.github.io/SymphonySQLite/`
 - **API index**: `python scripts/gen_api_docs.py` generates `docs/api_index.json`; `python scripts/query_docs.py <name>` queries it
 
 ---

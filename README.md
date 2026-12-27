@@ -347,7 +347,7 @@ sym_db_create_builtin("mydata.db", &db);
   - 静态分析（Linux）：clang-tidy（`clang-analyzer-*` + `bugprone-*`）与 cppcheck（error/warning）按 `ci/baselines/*.json` baseline 拦截新增严重问题；`scripts/check_versions.py` 校验版本与 API 索引一致性
   - 本地 `.githooks/pre-commit` 仅对 staged C/C++ 执行 clang-format（安装：`git config core.hooksPath .githooks`；不编译不测试）
   - Nightly（仅 schedule / workflow_dispatch，Linux）：Mull 变异测试 + libFuzzer/ASan fuzz（`.sym` 解析与参数绑定），初期不设硬门槛；不含 Windows/macOS 变异/fuzz
-  - 构建产物 artifact 上传（链名 + commit sha，保留 7 天）；Doxygen API 文档与 `docs/api_index.json` 打包为 docs artifact（保留 7 天）
+  - 构建产物 artifact 上传（链名 + commit sha，保留 7 天）；Doxygen API 文档与 `docs/api_index.json` 打包为 docs artifact（保留 7 天）；push 到 master/main 时通过 GitHub Pages（Source=GitHub Actions）部署 Doxygen HTML 到 `https://codevoyagerkingsley.github.io/SymphonySQLite/`
 - **API 索引**：`python scripts/gen_api_docs.py` 生成 `docs/api_index.json`，`python scripts/query_docs.py <名称>` 查询
 
 ---
