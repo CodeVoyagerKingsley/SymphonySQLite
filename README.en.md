@@ -393,7 +393,7 @@ This project is paired with a dedicated specification repository, `SymphonySpec/
 | `00-INDEX.md`                 | Master index of the documentation system                                                              |
 | `01-STATE.md`                 | Single authoritative current state (version, architecture, modules, APIs, known issues)               |
 | `02-DECISIONS.md`             | Architecture Decision Records (including ADR-016/017; see also `docs/adr/` ADR-014/015)                 |
-| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-038                                                                |
+| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-039                                                                |
 | `AI_SESSION_BOOTSTRAP.md`     | AI collaboration session rules BS-001 ~ BS-010 (including the BS-008 archiving procedure)              |
 | `plans/`                      | Implementation plans (defect remediation / test split / column crypto / encryption mode / SQL injection hardening / CI construction / quality gates, 15 documents) |
 | `log/`                        | Daily development logs (archived by date)                                                             |

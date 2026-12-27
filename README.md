@@ -393,7 +393,7 @@ sym_db_create_builtin("mydata.db", &db);
 | `00-INDEX.md`                   | 文档体系总索引                                             |
 | `01-STATE.md`                   | 唯一权威现状（版本、架构、模块、API、已知问题）            |
 | `02-DECISIONS.md`               | 架构决策记录（含 ADR-016/017，另见 `docs/adr/` ADR-014/015） |
-| `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-038                       |
+| `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-039                       |
 | `AI_SESSION_BOOTSTRAP.md`       | AI 协作会话规则 BS-001 ~ BS-010（含 BS-008 归档流程）      |
 | `plans/`                        | 实施计划（缺陷治理 / 测试拆分 / 列级加密 / 加密模式 / SQL 注入加固 / CI 建设 / 质量门禁等 15 份） |
 | `log/`                          | 每日开发流水账（按日期归档）                               |
