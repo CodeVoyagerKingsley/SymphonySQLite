@@ -375,7 +375,7 @@ sym_db_create_builtin("mydata.db", &db);
 - **CI**（`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`）：
   - Linux / GCC（启用 ccache）、Windows / MinGW64 与 Windows / MSVC 2022 构建并行测试（`ctest -j4`）；三平台显式校验 SymphonyCrypto 测试完整执行且无 `[SKIP]`（CMake 自动 staging `SymphonyCrypto.dll` / `libsymphonycrypto.so`，列加密测试不跳过）
   - Linux ASan + UBSan 动态检测
-  - gcovr 覆盖率（产出 `coverage.json` / `coverage.xml` / `coverage/index.html`）；总行覆盖率门槛 80%，PR/push 增量覆盖率门槛 80%（`diff-cover`；本地参考基线：总行 87.8%、生产源码 `src/` 88.4%）
+  - gcovr 覆盖率（产出 `coverage.json` / `coverage.xml` / `coverage/index.html`）；总行覆盖率门槛 80%，PR/push 增量覆盖率门槛 80%（`diff-cover`；本地参考基线：总行 87.7%、生产源码 `src/` 88.4%）
   - 静态分析（Linux）：clang-tidy（`clang-analyzer-*` + `bugprone-*`）与 cppcheck（error/warning）按 `ci/baselines/*.json` baseline 拦截新增严重问题；`scripts/check_versions.py` 校验版本与 API 索引一致性
   - 本地 `.githooks/pre-commit` 仅对 staged C/C++ 执行 clang-format（安装：`git config core.hooksPath .githooks`；不编译不测试）
   - Nightly（仅 schedule / workflow_dispatch，Linux）：Mull 变异测试 + libFuzzer/ASan fuzz（`.sym` 解析与参数绑定），初期不设硬门槛；不含 Windows/macOS 变异/fuzz
