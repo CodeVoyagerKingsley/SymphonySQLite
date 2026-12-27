@@ -312,7 +312,7 @@ jobs:
           path: ~/.cache/openssl-4.0.2
           key: openssl-4.0.2-linux-x64-v1
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev gcovr diff-cover build-essential perl
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev gcovr diff-cover python3-lxml build-essential perl
       - name: Install OpenSSL 4 runtime for SymphonyCrypto
         run: bash scripts/install_openssl4.sh
       - name: Configure (--coverage)
@@ -337,7 +337,9 @@ jobs:
       - name: Tests
         run: |
           set -o pipefail
-          ctest --test-dir build-cov -C Debug -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | tee ctest.log
+          find build-cov -name '*.gcda' -delete
+          # Serial execution avoids concurrent .gcda writes/corruption on the shared library
+          ctest --test-dir build-cov -C Debug -j1 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | tee ctest.log
       - name: Report test errors
         if: failure()
         run: |
@@ -348,11 +350,20 @@ jobs:
           fi
       - name: Detect gcov executable
         run: |
-          GCOV_EXE=$(command -v gcov || command -v x86_64-linux-gnu-gcov)
+          GCOV_EXE="$(cc -print-prog-name=gcov)"
+          if [ ! -x "$GCOV_EXE" ]; then
+            GCOV_EXE="$(command -v gcov || command -v x86_64-linux-gnu-gcov)"
+          fi
+          if [ -z "$GCOV_EXE" ] || [ ! -x "$GCOV_EXE" ]; then
+            echo "::error title=gcov missing::No executable gcov found"
+            exit 1
+          fi
           echo "GCOV_EXE=$GCOV_EXE" >> "$GITHUB_ENV"
-          "$GCOV_EXE" --version
+          cc --version | head -n 2
+          "$GCOV_EXE" --version | head -n 2
       - name: Generate coverage reports (json + xml + html)
         run: |
+          set -euo pipefail
           mkdir -p coverage
           gcovr --root . \
             --exclude '3rdparty/' \
@@ -362,7 +373,9 @@ jobs:
             --json coverage.json \
             --xml coverage.xml \
             --html-details coverage/index.html \
-            --print-summary | tee gcovr-summary.txt
+            --print-summary > gcovr-summary.txt 2> gcovr.log
+          cat gcovr-summary.txt
+          cat gcovr.log
           {
             echo "## Coverage gate"
             echo "- Total line coverage minimum: ${COVERAGE_MIN_LINE}%"
@@ -371,8 +384,16 @@ jobs:
             cat gcovr-summary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Report coverage errors
+        if: failure()
+        run: |
+          if [ -f gcovr.log ]; then
+            tail -n 20 gcovr.log | while IFS= read -r line; do
+              echo "::error title=Coverage generation::${line//'%'/'%25'}"
+            done
+          fi
       - name: Check total line coverage threshold
-        run: python3 scripts/check_coverage.py --summary gcovr-summary.txt --min-line "$COVERAGE_MIN_LINE"
+        run: python3 scripts/check_coverage.py --xml coverage.xml --summary gcovr-summary.txt --min-line "$COVERAGE_MIN_LINE"
       - name: Check PR/push diff coverage
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -402,6 +423,7 @@ jobs:
             coverage.xml
             coverage/
             gcovr-summary.txt
+            gcovr.log
             diff.patch
             diff-coverage.html
           if-no-files-found: warn

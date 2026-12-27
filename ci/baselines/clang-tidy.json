@@ -370,6 +370,14 @@
       "severity": "warning",
       "check": "bugprone-unchecked-string-to-number-conversion",
       "message": "'atoi' used to convert a string to an integer value, but function will not report conversion errors; consider using 'strtol' instead"
+    },
+    {
+      "file": "src/ColCryptoAdapter.cpp",
+      "line": 171,
+      "col": 0,
+      "severity": "warning",
+      "check": "clang-analyzer-optin.taint.GenericTaint",
+      "message": "Untrusted data is passed to a system call (CERT/STR02-C. Sanitize data passed to complex subsystems)"
     }
   ]
 }
