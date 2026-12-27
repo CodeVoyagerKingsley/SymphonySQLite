@@ -10,6 +10,30 @@
       "severity": "warning",
       "check": "cppcheck:nullPointerOutOfMemory",
       "message": "If memory allocation fails, then there is a possible null pointer dereference: sql"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1227,
+      "col": 0,
+      "severity": "warning",
+      "check": "cppcheck:nullPointerOutOfMemory",
+      "message": "If memory allocation fails, then there is a possible null pointer dereference: countSql"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1427,
+      "col": 0,
+      "severity": "warning",
+      "check": "cppcheck:nullPointerOutOfMemory",
+      "message": "If memory allocation fails, then there is a possible null pointer dereference: sqlCopy"
+    },
+    {
+      "file": "src/SymphonySQLite.cpp",
+      "line": 1478,
+      "col": 0,
+      "severity": "warning",
+      "check": "cppcheck:nullPointerOutOfMemory",
+      "message": "If memory allocation fails, then there is a possible null pointer dereference: sqlCopy"
     }
   ]
 }

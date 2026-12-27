@@ -92,7 +92,7 @@ static const char* locate_symphony_crypto_dll(void) {
         char* last_slash = strrchr(path, '\\');
         if (last_slash) {
             strcpy(last_slash + 1, "SymphonyCrypto.dll");
-            return path;
+            if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return path;
         }
     #else
         // Linux: 尝试 /proc/self/exe；兼容 staged 名称与预编译库原始命名
@@ -309,12 +309,22 @@ void col_crypto_adapter_destroy(void* adapter) {
     }
 }
 
+// 内部：复制动态库返回的字符串并在库内释放原指针，避免跨 CRT/分配器 free
+static char* copy_and_free_dll_string(ColCryptoAdapter* a, char* dll_str) {
+    if (!dll_str) return NULL;
+    char* copy = strdup(dll_str);
+    if (a && a->p_free_string) {
+        ((void(*)(char*))a->p_free_string)(dll_str);
+    }
+    return copy;
+}
+
 char* col_crypto_encrypt(void* adapter, const char* plaintext) {
     ColCryptoAdapter* a = (ColCryptoAdapter*)adapter;
     if (!a || !a->crypto_ctx || !a->p_encrypt || !plaintext) return NULL;
     
     char* (*p_encrypt)(void*, const char*) = (char*(*)(void*, const char*))a->p_encrypt;
-    return p_encrypt(a->crypto_ctx, plaintext);
+    return copy_and_free_dll_string(a, p_encrypt(a->crypto_ctx, plaintext));
 }
 
 char* col_crypto_decrypt(void* adapter, const char* ciphertext_b64) {
@@ -322,7 +332,7 @@ char* col_crypto_decrypt(void* adapter, const char* ciphertext_b64) {
     if (!a || !a->crypto_ctx || !a->p_decrypt || !ciphertext_b64) return NULL;
     
     char* (*p_decrypt)(void*, const char*) = (char*(*)(void*, const char*))a->p_decrypt;
-    return p_decrypt(a->crypto_ctx, ciphertext_b64);
+    return copy_and_free_dll_string(a, p_decrypt(a->crypto_ctx, ciphertext_b64));
 }
 
 char* col_crypto_hmac(void* adapter, const char* plaintext) {
@@ -333,8 +343,9 @@ char* col_crypto_hmac(void* adapter, const char* plaintext) {
     char* (*p_hmac)(void*, const unsigned char*, int, const unsigned char*, int, int) =
         (char*(*)(void*, const unsigned char*, int, const unsigned char*, int, int))a->p_hmac;
 
-    return p_hmac(a->crypto_ctx, (const unsigned char*)plaintext, (int)strlen(plaintext),
-                  a->hmac_key, 32, 0); // 0 = SYM_HASH_SHA256
+    char* raw = p_hmac(a->crypto_ctx, (const unsigned char*)plaintext, (int)strlen(plaintext),
+                       a->hmac_key, 32, 0); // 0 = SYM_HASH_SHA256
+    return copy_and_free_dll_string(a, raw);
 }
 
 const char* col_crypto_last_error(void* adapter) {

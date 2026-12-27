@@ -329,6 +329,15 @@ if(BUILD_TESTS)
 		set_target_properties(${tgt} PROPERTIES
 				RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 		)
+		# 确保 SymphonyCrypto 运行时与每个测试可执行位于同一目录（尤其 MSVC 多配置）
+		if(SYMPHONY_ENABLE_COL_CRYPTO)
+			add_custom_command(TARGET ${tgt} POST_BUILD
+					COMMAND ${CMAKE_COMMAND} -E copy_if_different
+							"${SYMPHONY_CRYPTO_RUNTIME_SOURCE}"
+							"$<TARGET_FILE_DIR:${tgt}>/${SYMPHONY_CRYPTO_RUNTIME_NAME}"
+					COMMENT "Staging SymphonyCrypto runtime next to ${tgt}"
+			)
+		endif()
 	endfunction()
 
 	# plans/14 P-01：全量测试开关（冒烟专用构建可关闭以缩短 CI 时间）
@@ -361,6 +370,14 @@ if(BUILD_TESTS)
 	set_target_properties(test_col_crypto PROPERTIES
 			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 	)
+	if(SYMPHONY_ENABLE_COL_CRYPTO)
+		add_custom_command(TARGET test_col_crypto POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different
+						"${SYMPHONY_CRYPTO_RUNTIME_SOURCE}"
+						"$<TARGET_FILE_DIR:test_col_crypto>/${SYMPHONY_CRYPTO_RUNTIME_NAME}"
+				COMMENT "Staging SymphonyCrypto runtime next to test_col_crypto"
+		)
+	endif()
 	add_test(NAME test_col_crypto COMMAND test_col_crypto)
 	set_tests_properties(test_col_crypto PROPERTIES
 			LABELS "col_crypto"

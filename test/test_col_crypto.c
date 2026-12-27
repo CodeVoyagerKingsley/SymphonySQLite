@@ -243,6 +243,7 @@ static void test_key_free(void) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     printf("========================================\n");
     printf("  SymphonySQLite Column Crypto 单元测试\n");
     printf("========================================\n");
