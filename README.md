@@ -1,6 +1,36 @@
-# SymphonySQLite
+> 🌐 Language: [English](README.en.md) | 中文
 
-高性能 SQLite 二次封装库 — 内置 AES-256 整库加密、RSA-4096 密钥保护、AES-256-GCM 列级加密、异步无锁写入、SIMD 加速。
+<p align="center">
+  <a href="CHANGELOG.md">
+    <img src="https://img.shields.io/badge/SYMPHONY_SQLITE-V2.6.0-007EC6?style=for-the-badge&logo=sqlite&logoColor=white&labelColor=555555" alt="SymphonySQLite v2.6.0">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/CodeVoyagerKingsley/SymphonySQLite/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/CodeVoyagerKingsley/SymphonySQLite/ci.yml?branch=master&style=for-the-badge&logo=github&logoColor=white&label=CI&labelColor=333333" alt="CI">
+  </a>
+  <img src="https://img.shields.io/badge/C%2B%2B-20-success?style=for-the-badge&logo=cplusplus&logoColor=white&labelColor=555555" alt="C++20">
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/LICENSE-AGPL--3.0-dfb317?style=for-the-badge&logo=gnu&logoColor=white&labelColor=555555" alt="License AGPL-3.0">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/CodeVoyagerKingsley/SymphonySQLite/actions/workflows/smoke.yml">
+    <img src="https://img.shields.io/badge/Smoke_Test_--_Ubuntu-passing-success?style=for-the-badge&logo=ubuntu&logoColor=white&labelColor=E95420" alt="Smoke Test - Ubuntu">
+  </a>
+  <a href="https://github.com/CodeVoyagerKingsley/SymphonySQLite/actions/workflows/smoke.yml">
+    <img src="https://img.shields.io/badge/Smoke_Test_--_Windows-passing-success?style=for-the-badge&logo=windows&logoColor=white&labelColor=0078D4" alt="Smoke Test - Windows">
+  </a>
+  <a href="https://codevoyagerkingsley.github.io/SymphonySQLite/">
+    <img src="https://img.shields.io/badge/Docs_--_GitHub_Pages-online-success?style=for-the-badge&logo=readthedocs&logoColor=white&labelColor=555555" alt="Docs - GitHub Pages">
+  </a>
+</p>
+
+<h1 align="center">SymphonySQLite</h1>
+
+<p align="center">高性能 SQLite 二次封装库 — 内置 AES-256 整库加密、RSA-4096 密钥保护、AES-256-GCM 列级加密、异步无锁写入、SIMD 加速。</p>
 
 > 当前版本 v2.6.0，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
