@@ -121,7 +121,7 @@ Core module description:
 - C++20 compatible compiler (MSVC 2022 / GCC 10+ / Clang 10+)
 - OpenSSL 3.x
 - sqlite3mc (SQLite 3.53.1 core, included in `3rdparty/`, no additional download required)
-- SymphonyCrypto runtime library (bundled prebuilt module in `3rdparty/SymphonyCrypto/`, required only for column-level crypto, loaded dynamically at runtime; CMake copies it next to build outputs)
+- SymphonyCrypto runtime library (bundled prebuilt module in `3rdparty/SymphonyCrypto/`, required only for column-level crypto, loaded dynamically at runtime; CMake copies it next to build outputs; the prebuilt Linux `.so` requires the OpenSSL 4 runtime `libcrypto.so.4`/`libssl.so.4`, which CI builds and installs via `scripts/install_openssl4.sh`)
 
 ### Method 1: CMake Integration (Recommended)
 
@@ -361,7 +361,7 @@ This project is paired with a dedicated specification repository, `SymphonySpec/
 | `00-INDEX.md`                 | Master index of the documentation system                                                              |
 | `01-STATE.md`                 | Single authoritative current state (version, architecture, modules, APIs, known issues)               |
 | `02-DECISIONS.md`             | Architecture Decision Records (including ADR-016/017; see also `docs/adr/` ADR-014/015)                 |
-| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-037                                                                |
+| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-038                                                                |
 | `AI_SESSION_BOOTSTRAP.md`     | AI collaboration session rules BS-001 ~ BS-010 (including the BS-008 archiving procedure)              |
 | `plans/`                      | Implementation plans (defect remediation / test split / column crypto / encryption mode / SQL injection hardening / CI construction / quality gates, 15 documents) |
 | `log/`                        | Daily development logs (archived by date)                                                             |

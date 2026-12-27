@@ -121,7 +121,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - C++20 兼容编译器（MSVC 2022 / GCC 10+ / Clang 10+）
 - OpenSSL 3.x
 - sqlite3mc（SQLite 3.53.1 内核，已包含在 `3rdparty/` 中，无需额外下载）
-- SymphonyCrypto 运行时库（仓库内置预编译模块 `3rdparty/SymphonyCrypto/`，仅列级加密需要，运行时动态加载；CMake 自动复制到输出目录）
+- SymphonyCrypto 运行时库（仓库内置预编译模块 `3rdparty/SymphonyCrypto/`，仅列级加密需要，运行时动态加载；CMake 自动复制到输出目录；Linux 预编译 `.so` 依赖 OpenSSL 4 运行时 `libcrypto.so.4`/`libssl.so.4`，CI 通过 `scripts/install_openssl4.sh` 自动构建安装）
 
 ### 方式一：使用 CMake 集成（推荐）
 
@@ -361,7 +361,7 @@ sym_db_create_builtin("mydata.db", &db);
 | `00-INDEX.md`                   | 文档体系总索引                                             |
 | `01-STATE.md`                   | 唯一权威现状（版本、架构、模块、API、已知问题）            |
 | `02-DECISIONS.md`               | 架构决策记录（含 ADR-016/017，另见 `docs/adr/` ADR-014/015） |
-| `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-037                       |
+| `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-038                       |
 | `AI_SESSION_BOOTSTRAP.md`       | AI 协作会话规则 BS-001 ~ BS-010（含 BS-008 归档流程）      |
 | `plans/`                        | 实施计划（缺陷治理 / 测试拆分 / 列级加密 / 加密模式 / SQL 注入加固 / CI 建设 / 质量门禁等 15 份） |
 | `log/`                          | 每日开发流水账（按日期归档）                               |
