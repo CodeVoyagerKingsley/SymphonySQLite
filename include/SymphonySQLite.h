@@ -161,7 +161,7 @@ typedef enum {
     SYM_PARAM_NULL = 4      // SQL NULL
 } SymParamType;
 
-typedef struct {
+typedef struct { // NOLINT(clang-analyzer-optin.performance.Padding) -- keep ABI layout stable
     SymParamType type;   // 参数类型
     const void *data;    // 参数数据指针（TEXT/INT64/DOUBLE/BLOB 时有效，NULL 时忽略）
     int len;             // 数据长度（BLOB 时必填，其它忽略）

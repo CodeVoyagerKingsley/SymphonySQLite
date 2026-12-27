@@ -300,8 +300,8 @@ jobs:
     name: Linux / Coverage (gcovr)
     runs-on: ubuntu-latest
     env:
-      COVERAGE_MIN_LINE: "50"
-      DIFF_COVER_MIN: "75"
+      COVERAGE_MIN_LINE: "80"
+      DIFF_COVER_MIN: "80"
     steps:
       - uses: actions/checkout@v4
         with:

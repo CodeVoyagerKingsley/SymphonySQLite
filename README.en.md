@@ -58,7 +58,7 @@
 - **mmap I/O** — configurable memory-mapped I/O
 - **Database management** — online backup, key rekeying
 - **Pure C ABI** — 88 exported functions (including legacy-name compatibility aliases), callable from any language
-- **30 CTest entries all passing** — 24 standalone functional test executables + aggregate runner + 9 column-crypto tests + 4 smoke tests (`smoke_*`, supports `ctest -L smoke` quick trunk verification)
+- **32 CTest entries all passing** — 25 standalone functional test executables (including `test_25_coverage_edges`) + internal utils unit test `test_26_internal_utils` + aggregate runner + 10 column-crypto tests + 4 smoke tests (`smoke_*`, supports `ctest -L smoke` quick trunk verification)
 
 ### Performance
 
@@ -369,13 +369,13 @@ Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
 
 ## Testing & CI
 
-- **Tests**: 24 standalone functional test executables (`test_01` ~ `test_24`) + aggregate runner `SymphonySQLiteTests` + 9 column-crypto tests + 4 smoke tests (`smoke_01_open_close` ~ `smoke_04_transaction_rollback`); `ctest -C Debug -j4` runs 30 entries, all passing (66 + 9 + 8 = 83 assertions)
-- **CTest layers**: labels `smoke` (4 entries, timeout 30s) / `col_crypto` (1 entry) / `full` (24 standalone + aggregate, timeout 300/420s); `ctest -L smoke` for quick trunk verification (standalone `.github/workflows/smoke.yml`, Linux GCC + Windows MinGW64)
+- **Tests**: 25 standalone functional test executables (`test_01` ~ `test_25`) + internal utils unit test `test_26_internal_utils` + aggregate runner `SymphonySQLiteTests` + 10 column-crypto tests + 4 smoke tests (`smoke_01_open_close` ~ `smoke_04_transaction_rollback`); `ctest -C Debug -j4` runs 32 entries, all passing (coverage additions: `test_25_coverage_edges` 18 checks + `test_26_internal_utils` 3 checks)
+- **CTest layers**: labels `smoke` (4 entries, timeout 30s) / `col_crypto` (1 entry) / `full` (25 standalone + internal utils + aggregate, timeout 300/60/420s); `ctest -L smoke` for quick trunk verification (standalone `.github/workflows/smoke.yml`, Linux GCC + Windows MinGW64)
 - **Parallel isolation**: each standalone test uses its own output directory via `SYMPHONY_TEST_DIR`, enabling conflict-free `ctest -j4` parallel runs
 - **CI** (`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`):
   - Linux / GCC (with ccache), Windows / MinGW64 and Windows / MSVC 2022 builds with parallel tests (`ctest -j4`); all three chains explicitly verify SymphonyCrypto tests run to completion with no `[SKIP]` (CMake stages `SymphonyCrypto.dll` / `libsymphonycrypto.so`, no column-crypto test skip)
   - Linux ASan + UBSan
-  - gcovr coverage (produces `coverage.json` / `coverage.xml` / `coverage/index.html`); 50% total line coverage gate and 75% PR/push diff coverage gate (`diff-cover`)
+  - gcovr coverage (produces `coverage.json` / `coverage.xml` / `coverage/index.html`); 80% total line coverage gate and 80% PR/push diff coverage gate (`diff-cover`; local reference baseline: 87.8% total, 88.5% production `src/`)
   - Static analysis (Linux): clang-tidy (`clang-analyzer-*` + `bugprone-*`) and cppcheck (error/warning) compared against `ci/baselines/*.json` to block only new serious findings; `scripts/check_versions.py` validates version and API index consistency
   - Local `.githooks/pre-commit` formats staged C/C++ with clang-format only (`git config core.hooksPath .githooks`; no compilation or tests)
   - Nightly (schedule / workflow_dispatch only, Linux): Mull mutation testing + libFuzzer/ASan fuzzing (`.sym` parser and parameter binding), no hard gate initially; no Windows/macOS mutation or fuzzing
@@ -392,10 +392,10 @@ This project is paired with a dedicated specification repository, `SymphonySpec/
 | ----------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `00-INDEX.md`                 | Master index of the documentation system                                                              |
 | `01-STATE.md`                 | Single authoritative current state (version, architecture, modules, APIs, known issues)               |
-| `02-DECISIONS.md`             | Architecture Decision Records (including ADR-016/017; see also `docs/adr/` ADR-014/015)                 |
-| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-039                                                                |
+| `02-DECISIONS.md`             | Architecture Decision Records (including ADR-016/017/018/019; see also `docs/adr/` ADR-014/015)           |
+| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-040                                                                |
 | `AI_SESSION_BOOTSTRAP.md`     | AI collaboration session rules BS-001 ~ BS-010 (including the BS-008 archiving procedure)              |
-| `plans/`                      | Implementation plans (defect remediation / test split / column crypto / encryption mode / SQL injection hardening / CI construction / quality gates, 15 documents) |
+| `plans/`                      | Implementation plans (defect remediation / test split / column crypto / encryption mode / SQL injection hardening / CI construction / quality gates / API naming governance / coverage >=80% governance, 17 documents) |
 | `log/`                        | Daily development logs (archived by date)                                                             |
 | `docs/archive/`               | Historical archived files                                                                             |
 

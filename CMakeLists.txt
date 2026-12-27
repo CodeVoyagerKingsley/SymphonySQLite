@@ -383,6 +383,31 @@ if(BUILD_TESTS)
 			LABELS "col_crypto"
 			TIMEOUT 60
 	)
+	# plans/17-COVERAGE-80：内部工具单元测试（直接编译 src/InternalUtils.cpp，不新增公共 ABI）
+	add_executable(test_26_internal_utils
+			test/internal/test_26_internal_utils.cpp
+			src/InternalUtils.cpp
+	)
+	target_include_directories(test_26_internal_utils PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}/src
+	)
+	if(SYMPHONY_ENABLE_SIMD)
+		target_compile_definitions(test_26_internal_utils PRIVATE SYMPHONY_USE_SIMD)
+		if(MSVC)
+			target_compile_options(test_26_internal_utils PRIVATE /arch:AVX2)
+		else()
+			target_compile_options(test_26_internal_utils PRIVATE -mavx2 -msse4.2)
+		endif()
+	endif()
+	set_target_properties(test_26_internal_utils PROPERTIES
+			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+	)
+	add_test(NAME test_26_internal_utils COMMAND test_26_internal_utils)
+	set_tests_properties(test_26_internal_utils PROPERTIES
+			LABELS "full"
+			TIMEOUT 60
+	)
+
 	# 原有测试（拆分版：test_main.cpp 骨架 + test_*.cpp 独立测试文件）
 	file(GLOB TEST_SOURCES "test/test_*.cpp")
 	list(FILTER TEST_SOURCES EXCLUDE REGEX "test/test_(main|single_main)\\.cpp$")
@@ -394,6 +419,7 @@ if(BUILD_TESTS)
 		set_tests_properties(SymphonySQLiteTests PROPERTIES
 				LABELS "full"
 				TIMEOUT 420
+				RESOURCE_LOCK "timing_sensitive"
 		)
 	endif()
 
@@ -425,6 +451,7 @@ if(BUILD_TESTS)
 				test_22_risk_hardening
 				test_23_encryption_layer
 				test_24_cross_consistency
+				test_25_coverage_edges
 		)
 		foreach(t ${SINGLE_TEST_NAMES})
 			set(src "test/${t}.cpp")
@@ -450,6 +477,10 @@ if(BUILD_TESTS)
 				if(t STREQUAL "test_09_write_perf" OR t STREQUAL "test_10_query_perf")
 					# 写入/查询压测创建 10000 行同步写入，串行执行避免相互争用导致 CI 超时
 					set_tests_properties(${t} PROPERTIES RESOURCE_LOCK "perf")
+				endif()
+				if(t STREQUAL "test_23_encryption_layer" OR t STREQUAL "test_25_coverage_edges")
+					# test_23 含 WRAP_ONLY <100ms 计时断言；避免与 RSA keygen 等重负载测试并行争用
+					set_tests_properties(${t} PROPERTIES RESOURCE_LOCK "timing_sensitive")
 				endif()
 			endif()
 		endforeach()

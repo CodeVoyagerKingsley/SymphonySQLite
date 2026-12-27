@@ -242,6 +242,71 @@ static void test_key_free(void) {
     printf("✅ 列密钥释放测试通过\n");
 }
 
+static void test_legacy_aliases(void) {
+    printf("\n=== 测试: 兼容别名与配置/错误覆盖 ===\n");
+
+    SymColCrypto* ctx = sym_col_create("legacy_table", "legacy_col",
+                                              SYM_COL_KEYMODE_BUILTIN,
+                                              NULL, NULL, NULL, NULL);
+    assert(ctx != NULL);
+    const char* lastErr = sym_col_last_error(ctx);
+    assert(lastErr != NULL && strlen(lastErr) > 0);
+
+    for (int i = 0; i <= 12; i++) {
+        const char* s = sym_col_error_string(i);
+        assert(s != NULL && strlen(s) > 0);
+    }
+    assert(strcmp(sym_col_error_string(-1), "Unknown error") == 0);
+    assert(strcmp(sym_col_error_string(999), "Unknown error") == 0);
+
+    // keyMode=0 配置 + 错误码/最后错误 + compat aliases
+    SymColCryptoConfig cfg = {0};
+    cfg.table = "cfg_table";
+    cfg.column = "cfg_col";
+    cfg.keyMode = SYM_COL_KEYMODE_PLAIN;
+    cfg.aesKey = "0123456789abcdef0123456789abcdef";
+    cfg.aesKeyLen = 32;
+    cfg.mode = 0;
+    cfg.encodeType = 0;
+    SymColCrypto* cfgCtx = sym_col_create_with_config(&cfg);
+    assert(cfgCtx != NULL);
+    char* enc = sym_col_encrypt(cfgCtx, "cfg-plain");
+    assert(enc != NULL);
+    char* dec = sym_col_decrypt(cfgCtx, enc);
+    assert(dec != NULL && strcmp(dec, "cfg-plain") == 0);
+    sym_free_string(enc);
+    sym_free_string(dec);
+    sym_col_destroy(cfgCtx);
+
+    // 旧符号全部保留为兼容包装
+    assert(sym_col_crypto_loaded() >= 0);
+    SymColCrypto* legacyCtx = sym_col_crypto_create("legacy_table", "legacy_col",
+                                                    SYM_COL_KEYMODE_BUILTIN,
+                                                    NULL, NULL, NULL, NULL);
+    assert(legacyCtx != NULL);
+    assert(sym_col_crypto_loaded() > 0);
+    assert(sym_col_crypto_last_error(legacyCtx) != NULL);
+    char* legacyEnc = sym_col_encrypt(legacyCtx, "legacy-alias");
+    assert(legacyEnc != NULL);
+    sym_col_crypto_free_string(legacyEnc);
+    sym_col_crypto_destroy(legacyCtx);
+
+    SymColCrypto* legacyCfgCtx = sym_col_crypto_create_ex(&cfg);
+    assert(legacyCfgCtx != NULL);
+    char* legacyCfgEnc = sym_col_encrypt(legacyCfgCtx, "legacy-cfg");
+    assert(legacyCfgEnc != NULL);
+    sym_col_crypto_free_string(legacyCfgEnc);
+    sym_col_crypto_destroy(legacyCfgCtx);
+
+    assert(sym_col_key_generate("legacy_table", "legacy_col") == 0);
+    assert(sym_col_key_rotate("legacy_table", "legacy_col") == 0);
+    sym_col_key_free("legacy_table", "legacy_col");
+    sym_col_key_free(NULL, NULL);
+
+    sym_col_destroy(ctx);
+    printf("✅ 兼容别名与配置/错误覆盖测试通过\n");
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("========================================\n");
@@ -257,6 +322,7 @@ int main(void) {
     test_key_generate();
     test_key_rotate();
     test_key_free();
+    test_legacy_aliases();
     
     printf("\n========================================\n");
     printf("  所有单元测试通过！\n");
