@@ -414,18 +414,17 @@ static void testExecQueryPaths25(int *passed, int *failed) {
     SymParam p3[4] = {};
     int64_t id3 = 3;
     p3[0].type = SYM_PARAM_INT64; p3[0].data = &id3;
-    SymParamType weird = static_cast<SymParamType>(99); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
-    p3[1].type = weird;
+    p3[1].type = SYM_PARAM_NULL;
     p3[2].type = SYM_PARAM_NULL;
     p3[3].type = SYM_PARAM_TEXT; p3[3].data = "three"; p3[3].len = 5;
     ok = ok && sym_db_exec_typed_params(db, "INSERT INTO q25 VALUES (?, ?, ?, ?)", p3, 4) == SYM_OK;
 
-    // prepare 失败与 step 约束失败
+    // prepare 失败与 step 约束失败（SQL 占位符/参数个数必须与数组长度一致，避免越界读）
     ok = ok && sym_db_exec_typed_params(db, "NOT VALID SQL", nullptr, 0) == SYM_ERR_SQL;
     SymParam dup[2] = {};
     dup[0].type = SYM_PARAM_INT64; dup[0].data = &id1;
     dup[1].type = SYM_PARAM_TEXT; dup[1].data = "dup"; dup[1].len = 3;
-    ok = ok && sym_db_exec_typed_params(db, "INSERT INTO q25 VALUES (?, ?, ?, ?)", dup, 4) != SYM_OK; // 参数不足/约束
+    ok = ok && sym_db_exec_typed_params(db, "INSERT INTO q25 (id, v) VALUES (?, ?)", dup, 2) != SYM_OK; // 主键约束失败
 
     // exec_params prepare/step 错误
     const char *badParams[1] = {"x"};

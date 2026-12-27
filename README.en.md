@@ -375,7 +375,7 @@ Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
 - **CI** (`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`):
   - Linux / GCC (with ccache), Windows / MinGW64 and Windows / MSVC 2022 builds with parallel tests (`ctest -j4`); all three chains explicitly verify SymphonyCrypto tests run to completion with no `[SKIP]` (CMake stages `SymphonyCrypto.dll` / `libsymphonycrypto.so`, no column-crypto test skip)
   - Linux ASan + UBSan
-  - gcovr coverage (produces `coverage.json` / `coverage.xml` / `coverage/index.html`); 80% total line coverage gate and 80% PR/push diff coverage gate (`diff-cover`; local reference baseline: 87.8% total, 88.5% production `src/`)
+  - gcovr coverage (produces `coverage.json` / `coverage.xml` / `coverage/index.html`); 80% total line coverage gate and 80% PR/push diff coverage gate (`diff-cover`; local reference baseline: 87.8% total, 88.4% production `src/`)
   - Static analysis (Linux): clang-tidy (`clang-analyzer-*` + `bugprone-*`) and cppcheck (error/warning) compared against `ci/baselines/*.json` to block only new serious findings; `scripts/check_versions.py` validates version and API index consistency
   - Local `.githooks/pre-commit` formats staged C/C++ with clang-format only (`git config core.hooksPath .githooks`; no compilation or tests)
   - Nightly (schedule / workflow_dispatch only, Linux): Mull mutation testing + libFuzzer/ASan fuzzing (`.sym` parser and parameter binding), no hard gate initially; no Windows/macOS mutation or fuzzing
