@@ -5535,7 +5535,9 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_migrate_encryption(
     if (config->source_key_mode < -1 || config->source_key_mode > 4) {
         return SYM_ERR_INTERNAL;
     }
-    int targetModeInt = (int)config->target_mode;
+    int targetModeInt = (int) SYM_MODE_WHOLE_DB;
+    static_assert(sizeof(SymEncryptMode) == sizeof(int), "SymEncryptMode ABI must be int-sized");
+    std::memcpy(&targetModeInt, &config->target_mode, sizeof(targetModeInt));
     if (targetModeInt < (int)SYM_MODE_WHOLE_DB || targetModeInt > (int)SYM_MODE_NONE) {
         return SYM_ERR_INTERNAL;
     }

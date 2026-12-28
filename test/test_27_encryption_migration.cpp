@@ -1155,9 +1155,11 @@ int run_test_27_encryption_migration(int *passed, int *failed) {
         std::string missingDb = db + "_missing";
         SymMigrationConfig badPath = baseMig27(missingDb);
         ok = ok && sym_db_migrate_encryption(&badPath) == SYM_ERR_NOT_FOUND;
-        SymMigrationConfig badMode = baseMig27(db);
-        badMode.target_mode = (SymEncryptMode) 99;
-        ok = ok && sym_db_migrate_encryption(&badMode) == SYM_ERR_INTERNAL;
+        SymMigrationConfig hybridNoCols = baseMig27(db);
+        hybridNoCols.target_mode = SYM_MODE_HYBRID;
+        hybridNoCols.target_config = &cfgWhole;
+        hybridNoCols.target_key_mode = 0;
+        ok = ok && sym_db_migrate_encryption(&hybridNoCols) == SYM_ERR_MODE_MISMATCH;
         SymMigrationConfig badSrcKm = baseMig27(db);
         badSrcKm.source_key_mode = -2;
         ok = ok && sym_db_migrate_encryption(&badSrcKm) == SYM_ERR_INTERNAL;
