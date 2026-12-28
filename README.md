@@ -46,9 +46,10 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
   - 整库加密：AES-256-CBC 页级透明加密（sqlite3mc 引擎），RSA-4096(OAEP-SHA256) 封装 AES 数据密钥
   - 列级加密：AES-256-GCM + HMAC-SHA256，运行时动态加载 SymphonyCrypto 运行时库（Windows `SymphonyCrypto.dll` / Linux `libsymphonycrypto.so`，要求 ≥ 2.0.0），CMake 自动 staging 到输出目录，编译期零静态依赖
 - **四种密钥模式（keyMode 0-3）**：明文密钥 / 本地 PEM / 内置密钥对 / 外部 PEM
-- **主密码双层密钥架构（keyMode=4，ADR-014）**：PBKDF2-HMAC-SHA512(password, salt16) → KEK，独立随机生成 DEK_mc（整库）与 DEK_sym（列级），AES-256-GCM 包装、分离存储于 `.sym` v2；改密仅重包装 DEK（WRAP_ONLY，数据页不动）；支持 DEK_sym 版本轮换（FULL_ROTATE）
+- **主密码双层密钥架构（keyMode=4，ADR-014/020）**：PBKDF2-HMAC-SHA512(password, salt16) → KEK，独立随机生成 DEK_mc（整库）与 DEK_sym（列级），AES-256-GCM 包装、分离存储于 `.sym` v2；无页层列加密使用 `.sym` v3 KEK 信封保护 `DEK_sym`；改密仅重包装 DEK（WRAP_ONLY，数据页不动）；支持 DEK_sym 版本轮换（FULL_ROTATE）
 - **锁定/解锁机制 API**：`sym_db_lock()` / `sym_db_unlock()`（清零内存 KEK/DEK 并关闭连接，无内置计时器，调用时机由上层决定）、`sym_secure_memcmp()`、`sym_lock_memory()`
-- **加密模式自描述（ADR-013）**：`.sym` sidecar + `_sym_enc_meta` 系统表；整库 / 列级 / 表级 / 混合四种加密模式，打开时自动识别，旧库零迁移
+- **加密模式自描述（ADR-013/020）**：`.sym` sidecar（v1/v2/v3）+ `_sym_enc_meta` 系统表；显式无加密 `NONE` / 整库 / 列级 / 表级 / 混合正交双层策略，打开时自动识别，旧库零迁移
+- **显式无加密与选择性加密迁移（plans/18、ADR-020）**：`sym_db_create_unencrypted` / `sym_db_open_unencrypted` / `sym_db_inspect_encryption` / `sym_db_get_column_root_key` / `sym_db_migrate_encryption` / `sym_db_recover_migration`；离线独占、同目录临时新库、逻辑明文重加密、金标准校验、旧文件组备份+可恢复原子替换与失败回滚；覆盖 NONE↔列/表/整库/HYBRID 全矩阵；表=所有受支持列逐列策略集合，不做 SQL 透明/行 payload
 - **安全加固** — 密钥内存清零、XOR 混淆/还原（对称操作，非加密）、路径遍历拦截、错误信息脱敏
 - **SQL 注入防护** — 类型化参数绑定（TEXT/INT64/DOUBLE/BLOB/NULL）、单语句门禁（禁堆叠查询）、LIKE 通配符转义
 - **异步无锁写入队列** — 非阻塞，28x 性能提升
@@ -57,8 +58,8 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - **SIMD 加速** — SSE4.2 / AVX2（与 CMake 开关对齐）
 - **mmap 内存映射 I/O** — 可配置
 - **数据库管理** — 在线备份、密钥更换
-- **纯 C ABI** — 88 个导出函数（含旧命名兼容别名），任何语言可调用
-- **32 项 CTest 全绿** — 25 组独立功能测试可执行（含 `test_25_coverage_edges`）+ 内部工具单测 `test_26_internal_utils` + 汇总入口 + 10 项列加密测试 + 4 项冒烟测试（`smoke_*`，支持 `ctest -L smoke` 快速主干验证）
+- **纯 C ABI** — 94 个导出函数（含旧命名兼容别名），任何语言可调用
+- **33 项 CTest 全绿** — 26 组独立功能测试可执行（含 `test_27_encryption_migration`）+ 内部工具单测 `test_26_internal_utils` + 汇总入口 + 10 项列加密测试 + 4 项冒烟测试（`smoke_*`，支持 `ctest -L smoke` 快速主干验证）
 
 ### 性能
 
@@ -132,14 +133,17 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 | 3       | `sym_db_create/open_with_pem`      | 同上                                        | 调用方外部传入 PEM                    |
 | 4       | `sym_db_create_with_config/open_ex`（key_mode=4） | PBKDF2-HMAC-SHA512 主密码 → KEK 包装 DEK_mc/DEK_sym（`.sym` v2） | 无（KEK 在内存，`sym_db_lock` 清零） |
 
-### 加密模式（ADR-013，`SymEncryptMode`）
+### 加密模式（ADR-013/020，`SymEncryptMode`）
 
 | 值 | 宏                   | 含义                                   |
 | -- | -------------------- | -------------------------------------- |
-| 0  | `SYM_MODE_WHOLE_DB`  | 整库加密（含旧库无 `.sym` 兼容模式）  |
-| 1  | `SYM_MODE_COLUMN`    | 指定列加密                             |
-| 2  | `SYM_MODE_TABLE`     | 整表加密                               |
-| 3  | `SYM_MODE_HYBRID`    | 混合模式（整库 + 敏感列）             |
+| 0  | `SYM_MODE_WHOLE_DB`  | 整库页层加密（含旧库无 `.sym` 兼容模式）|
+| 1  | `SYM_MODE_COLUMN`    | 指定列加密（v3 无页层 + 列策略）       |
+| 2  | `SYM_MODE_TABLE`     | 整表加密（所有受支持列逐列策略集合）   |
+| 3  | `SYM_MODE_HYBRID`    | 混合模式（页层 + 列层正交叠加）        |
+| 4  | `SYM_MODE_NONE`      | 显式无加密（无页/列密钥，`.sym` v3）   |
+
+> 页层（`DEK_mc`，sqlite3mc）与列层（`DEK_sym`，`sym_col_*`）正交叠加；`NONE` 关闭全部加密且不依赖 SymphonyCrypto。列加密继续由应用层显式调用 `sym_col_*`，不做 SQL 透明改写；受支持列需为非 PK/FK/唯一或普通索引/生成列/WITHOUT ROWID 的 TEXT 列，否则迁移预检拒绝。
 
 ---
 
@@ -293,12 +297,13 @@ sym_db_create_builtin("mydata.db", &db);
 
 ## 导出函数
 
-共 88 个 C ABI 导出函数（canonical API + deprecated 兼容别名；`SymphonySQLite.h` 为唯一公共入口并已包含 `SymColCrypto.h`，C/C++ 均可用，索引由 `scripts/gen_api_docs.py` 生成，可用 `scripts/query_docs.py` 查询）：
+共 94 个 C ABI 导出函数（canonical API + deprecated 兼容别名；`SymphonySQLite.h` 为唯一公共入口并已包含 `SymColCrypto.h`，C/C++ 均可用，索引由 `scripts/gen_api_docs.py` 生成，可用 `scripts/query_docs.py` 查询）：
 
 | 类别                 | 函数                                                                                                     |
 | -------------------- | -------------------------------------------------------------------------------------------------------- |
 | 生命周期             | `sym_db_open` `sym_db_close` `sym_db_create_encrypted` `sym_db_open_encrypted` `sym_db_create_builtin` `sym_db_open_builtin` `sym_db_open_builtin_with_key` `sym_db_create_with_pem` `sym_db_open_with_pem` |
 | 加密模式自描述       | `sym_db_create_with_config` `sym_db_open_with_config` `sym_db_get_encrypt_mode` `sym_db_set_encrypted_column` `sym_db_list_encrypted_columns` `sym_free_encrypted_columns` |
+| 无加密与选择性迁移   | `sym_db_create_unencrypted` `sym_db_open_unencrypted` `sym_db_inspect_encryption` `sym_db_get_column_root_key` `sym_db_migrate_encryption` `sym_db_recover_migration` |
 | 密钥生命周期机制     | `sym_db_change_password` `sym_db_lock` `sym_db_unlock` `sym_db_is_locked` `sym_db_rotate_sym_key` `sym_db_get_sym_key` `sym_db_get_sym_key_version` `sym_lock_memory` `sym_unlock_memory` `sym_secure_memcmp` |
 | SQL 执行             | `sym_db_exec` `sym_db_exec_params` `sym_db_exec_typed_params`                                                  |
 | 注入防护与错误控制   | `sym_sql_escape_like` `sym_db_set_error_detail` `sym_db_last_error_code` `sym_db_last_error`           |
@@ -336,6 +341,8 @@ sym_db_create_builtin("mydata.db", &db);
 | 11     | `SYM_ERR_MODE_MISMATCH`                                      | 指定模式与 `.sym` 记录不一致 |
 | 12     | `SYM_ERR_METADATA`                                           | 元数据/HMAC 校验失败        |
 | 13     | `SYM_ERR_LOCKED`                                             | 数据库已锁定（密钥已清零）  |
+| 14     | `SYM_ERR_UNSUPPORTED`                                        | 不支持的策略/列类型/操作    |
+| 15     | `SYM_ERR_MIGRATION`                                          | 加密迁移或恢复失败          |
 | >=100  | `SYM_ERR_USER_RESERVED`                                      | 预留用户自定义扩展          |
 
 ---
@@ -369,8 +376,8 @@ sym_db_create_builtin("mydata.db", &db);
 
 ## 测试与 CI
 
-- **测试**：25 个独立功能测试可执行（`test_01` ~ `test_25`）+ 内部工具单测 `test_26_internal_utils` + 汇总入口 `SymphonySQLiteTests` + 10 项列加密测试 + 4 项冒烟测试（`smoke_01_open_close` ~ `smoke_04_transaction_rollback`），`ctest -C Debug -j4` 共 32 项全部通过（覆盖率补充 `test_25_coverage_edges` 18 项检查 + `test_26_internal_utils` 3 项检查）
-- **CTest 分层**：标签 `smoke`（4 项，TIMEOUT 30s）/ `col_crypto`（1 项）/ `full`（25 个独立测试 + 内部工具单测 + 汇总，TIMEOUT 300/60/420s）；`ctest -L smoke` 用于快速主干验证（独立 `.github/workflows/smoke.yml`，Linux GCC + Windows MinGW64）
+- **测试**：26 个独立功能测试可执行（`test_01` ~ `test_25`, `test_27_encryption_migration`）+ 内部工具单测 `test_26_internal_utils` + 汇总入口 `SymphonySQLiteTests` + 10 项列加密测试 + 4 项冒烟测试（`smoke_01_open_close` ~ `smoke_04_transaction_rollback`），`ctest -C Debug -j4` 共 33 项全部通过（覆盖率补充 `test_25_coverage_edges` 18 项检查 + `test_26_internal_utils` 3 项检查）
+- **CTest 分层**：标签 `smoke`（4 项，TIMEOUT 30s）/ `col_crypto`（1 项）/ `full`（26 个独立测试 + 内部工具单测 + 汇总，TIMEOUT 300/60/420s）；`ctest -L smoke` 用于快速主干验证（独立 `.github/workflows/smoke.yml`，Linux GCC + Windows MinGW64）
 - **并行隔离**：每个独立测试通过 `SYMPHONY_TEST_DIR` 使用专属输出目录，支持 `ctest -j4` 无冲突并行
 - **CI**（`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`）：
   - Linux / GCC（启用 ccache）、Windows / MinGW64 与 Windows / MSVC 2022 构建并行测试（`ctest -j4`）；三平台显式校验 SymphonyCrypto 测试完整执行且无 `[SKIP]`（CMake 自动 staging `SymphonyCrypto.dll` / `libsymphonycrypto.so`，列加密测试不跳过）
@@ -392,10 +399,10 @@ sym_db_create_builtin("mydata.db", &db);
 | ------------------------------- | ---------------------------------------------------------- |
 | `00-INDEX.md`                   | 文档体系总索引                                             |
 | `01-STATE.md`                   | 唯一权威现状（版本、架构、模块、API、已知问题）            |
-| `02-DECISIONS.md`               | 架构决策记录（含 ADR-016/017/018/019，另见 `docs/adr/` ADR-014/015） |
-| `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-040                       |
-| `AI_SESSION_BOOTSTRAP.md`       | AI 协作会话规则 BS-001 ~ BS-010（含 BS-008 归档流程）      |
-| `plans/`                        | 实施计划（缺陷治理 / 测试拆分 / 列级加密 / 加密模式 / SQL 注入加固 / CI 建设 / 质量门禁 / API 命名治理 / 覆盖率 ≥80% 治理等 17 份） |
+| `02-DECISIONS.md`               | 架构决策记录（含 ADR-016/017/018/019/020，另见 `docs/adr/` ADR-014/015） |
+| `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-041（含 Shell Here Document 禁令） |
+| `AI_SESSION_BOOTSTRAP.md`       | AI 协作会话规则 BS-001 ~ BS-010（含 BS-004 第 9 条与 BS-008 归档流程） |
+| `plans/`                        | 实施计划（缺陷治理 / 测试拆分 / 列级加密 / 加密模式 / SQL 注入加固 / CI 建设 / 质量门禁 / API 命名治理 / 覆盖率 ≥80% 治理 / 无加密与选择性加密迁移等 18 份） |
 | `log/`                          | 每日开发流水账（按日期归档）                               |
 | `docs/archive/`                 | 历史归档文件                                               |
 

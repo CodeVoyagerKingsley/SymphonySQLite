@@ -21,7 +21,9 @@
 #include <fstream>
 #include <sstream>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
+#include <map>
 #include <memory>
 #include <atomic>
 #include <cctype>
@@ -44,10 +46,14 @@ extern "C" {
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/mman.h>
 #endif
 
@@ -81,6 +87,47 @@ struct QueryResult {
 // 全局 Schema 配置
 // ============================================================
 static std::string g_customSchema;
+
+// 进程内打开句柄登记：离线迁移必须拒绝同进程仍存活的源库句柄（含 Reader/异步队列/缓冲池）
+static std::mutex g_openDbMutex;
+static std::map<std::string, int> g_openDbPaths;
+
+static std::string openDbPathKey(const std::string &path) {
+#ifdef _WIN32
+    char full[4096];
+    DWORD n = GetFullPathNameA(path.c_str(), (DWORD) sizeof(full), full, nullptr);
+    if (n > 0 && n < sizeof(full)) {
+        std::string key(full, n);
+        for (char &c : key) {
+            if (c == '\\') c = '/';
+            else c = (char) std::tolower((unsigned char) c);
+        }
+        return key;
+    }
+#else
+    char buf[4096];
+    if (realpath(path.c_str(), buf) != nullptr) return std::string(buf);
+#endif
+    return path;
+}
+
+static void registerOpenDbPath(const std::string &path) {
+    std::lock_guard<std::mutex> lk(g_openDbMutex);
+    g_openDbPaths[openDbPathKey(path)]++;
+}
+
+static void unregisterOpenDbPath(const std::string &path) {
+    std::lock_guard<std::mutex> lk(g_openDbMutex);
+    auto it = g_openDbPaths.find(openDbPathKey(path));
+    if (it == g_openDbPaths.end()) return;
+    if (--it->second <= 0) g_openDbPaths.erase(it);
+}
+
+static bool hasOpenDbPath(const std::string &path) {
+    std::lock_guard<std::mutex> lk(g_openDbMutex);
+    auto it = g_openDbPaths.find(openDbPathKey(path));
+    return it != g_openDbPaths.end() && it->second > 0;
+}
 
 static const char *BUILTIN_SCHEMA = R"SQL(
     CREATE TABLE IF NOT EXISTS _sym_schema_version (
@@ -359,12 +406,14 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open(
     sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
     db->keyMode = 0;
     db->aesKeyPlain.assign(aesKey, keyLen);
+    registerOpenDbPath(db->filePath);
     *outDB = db;
     return SYM_OK;
 }
 
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_close(SymphonyDB *db) {
     if (!db) return SYM_ERR_INTERNAL;
+    unregisterOpenDbPath(db->filePath);
     if (db->asyncQueue) {
         db->asyncQueue->stop();
         delete db->asyncQueue;
@@ -543,6 +592,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_encrypted(
 
     db->keyMode = 1;
     db->storageDir = storageDir;
+    registerOpenDbPath(db->filePath);
     *outDB = db;
     return SYM_OK;
 }
@@ -617,6 +667,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_with_pem(
 
     db->keyMode = 3;
     db->externalPrivateKeyPEM = privateKeyPEM;
+    registerOpenDbPath(db->filePath);
     *outDB = db;
     return SYM_OK;
 }
@@ -710,6 +761,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_encrypted(
     sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
     db->keyMode = 1;
     db->storageDir = storageDir;
+    registerOpenDbPath(db->filePath);
     *outDB = db;
     fprintf(stderr, "[DEBUG] sym_db_open_encrypted: SUCCESS\n");
     fflush(stderr);
@@ -782,6 +834,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_with_pem(
 
     db->keyMode = 3;
     db->externalPrivateKeyPEM = privateKeyPEM;
+    registerOpenDbPath(db->filePath);
     *outDB = db;
     return SYM_OK;
 }
@@ -863,6 +916,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_builtin(
     OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
 
     db->keyMode = 2;
+    registerOpenDbPath(db->filePath);
     *outDB = db;
     return SYM_OK;
 }
@@ -945,6 +999,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin(
 
     sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
     db->keyMode = 2;
+    registerOpenDbPath(db->filePath);
     *outDB = db;
     return SYM_OK;
 }
@@ -1023,6 +1078,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin_with_key(
 
     sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
     db->keyMode = 2;
+    registerOpenDbPath(db->filePath);
     *outDB = db;
     return SYM_OK;
 }
@@ -1587,6 +1643,8 @@ SYMPHONYSQLITE_EXPORT SymQueryProgress sym_query_progress(SymphonyDB *db) {
 static const char *SYM_SIDECAR_MAGIC = "SYMSYM01";
 static const uint16_t SYM_SIDECAR_VERSION = 1;    // v1（RSA / 明文 keyMode 0-3）
 static const uint16_t SYM_SIDECAR_VERSION_V2 = 2; // v2（主密码 keyMode=4：KDF/KEK + DEK 环）
+static const uint16_t SYM_SIDECAR_VERSION_V3 = 3; // v3（无页加密/列策略/KEK 列密钥信封）
+static const uint8_t SYM_SIDECAR_KEYMODE_NONE = 0xFF;
 // 8(magic) + 2(ver) + 1(mode) + 1(keyMode) + 6(reserved) + 16(salt) + 16(keyHash) + 2(wrappedLen) + 32(hmac)
 static const size_t SYM_SIDECAR_FIXED = 84;
 // 主密码模式（key_mode=4）默认参数（ADR-014）
@@ -1714,8 +1772,14 @@ static SymphonyError peekSymSidecar(const char *dbPath, const SymEncryptConfig *
     if (got != sizeof(head)) return SYM_ERR_NOT_SYMPHONY_DB;
     if (memcmp(head, SYM_SIDECAR_MAGIC, 8) != 0) return SYM_ERR_NOT_SYMPHONY_DB;
     uint16_t version = getU16LE(head + 8);
-    if (version > SYM_SIDECAR_VERSION_V2) return SYM_ERR_VERSION_TOO_NEW;
-    if (head[10] > SYM_MODE_HYBRID || head[11] > 4) return SYM_ERR_METADATA;
+    if (version > SYM_SIDECAR_VERSION_V3) return SYM_ERR_VERSION_TOO_NEW;
+    if (version == SYM_SIDECAR_VERSION_V3) {
+        if (head[10] > SYM_MODE_NONE || head[11] != SYM_SIDECAR_KEYMODE_NONE) {
+            return SYM_ERR_METADATA;
+        }
+    } else if (head[10] > SYM_MODE_HYBRID || head[11] > 4) {
+        return SYM_ERR_METADATA;
+    }
     *outMode = head[10];
     *outKeyMode = head[11];
     if (outVersion) *outVersion = version;
@@ -1783,6 +1847,8 @@ static SymphonyError ensureEncMetaTable(SymphonyDB *db) {
         "key_mode INTEGER,"
         "public_pem TEXT,"
         "created_at TEXT DEFAULT (datetime('now')),"
+        "algo_mode INTEGER NOT NULL DEFAULT 0,"
+        "encode_type INTEGER NOT NULL DEFAULT 0,"
         "PRIMARY KEY (table_name, column_name, key_version));";
     char *errMsg = nullptr;
     if (sqlite3_exec(db->handle, sql, nullptr, nullptr, &errMsg) != SQLITE_OK) {
@@ -1792,6 +1858,25 @@ static SymphonyError ensureEncMetaTable(SymphonyDB *db) {
     }
     sqlite3_exec(db->handle, "CREATE INDEX IF NOT EXISTS idx_sym_enc_meta_table "
                              "ON _sym_enc_meta(table_name)", nullptr, nullptr, nullptr);
+    // 旧库 _sym_enc_meta 可能缺少扩展列：按需 ALTER，保持向后兼容
+    bool hasAlgo = false, hasEncode = false;
+    sqlite3_stmt *infoStmt = nullptr;
+    if (sqlite3_prepare_v2(db->handle, "PRAGMA table_info(_sym_enc_meta)", -1, &infoStmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(infoStmt) == SQLITE_ROW) {
+            const char *name = (const char *)sqlite3_column_text(infoStmt, 1);
+            if (name && strcmp(name, "algo_mode") == 0) hasAlgo = true;
+            if (name && strcmp(name, "encode_type") == 0) hasEncode = true;
+        }
+        sqlite3_finalize(infoStmt);
+    }
+    if (!hasAlgo) {
+        sqlite3_exec(db->handle, "ALTER TABLE _sym_enc_meta ADD COLUMN algo_mode INTEGER NOT NULL DEFAULT 0",
+                     nullptr, nullptr, nullptr);
+    }
+    if (!hasEncode) {
+        sqlite3_exec(db->handle, "ALTER TABLE _sym_enc_meta ADD COLUMN encode_type INTEGER NOT NULL DEFAULT 0",
+                     nullptr, nullptr, nullptr);
+    }
     return SYM_OK;
 }
 
@@ -2026,7 +2111,472 @@ static SymphonyError readSymSidecarV2(const char *dbPath, const SymEncryptConfig
     return SYM_OK;
 }
 
+struct SymV3ColumnPolicy {
+    std::string table;
+    std::string column;
+    int key_version = 1;
+    int key_mode = 0;
+    int algo_mode = 0;
+    int encode_type = 0;
+};
+
+struct SymV3Info {
+    uint8_t mode = 0;
+    uint8_t key_mode = SYM_SIDECAR_KEYMODE_NONE;
+    uint8_t flags = 0;
+    unsigned char salt[16] = {0};
+    uint32_t iterations = 0;
+    std::vector<unsigned char> wrappedKey;
+    std::vector<SymV3ColumnPolicy> policies;
+    bool hasRootKey = false;
+    unsigned char rootKey[32] = {0};
+    ~SymV3Info() { OPENSSL_cleanse(rootKey, sizeof(rootKey)); }
+};
+
+static bool deriveV3Subkey(const unsigned char kek[32], const char *label,
+                           unsigned char out[32]) {
+    unsigned int len = 0;
+    if (!kek || !label || !out) return false;
+    return HMAC(EVP_sha256(), kek, 32,
+                (const unsigned char *)label, strlen(label), out, &len) != nullptr &&
+           len == 32;
+}
+
+static bool writeSymSidecarV3(const std::string &path, SymEncryptMode mode,
+                              const std::vector<SymV3ColumnPolicy> &policies,
+                              const char *password, int passwordLen, int iterations,
+                              const unsigned char *rootKey) {
+    if (mode != SYM_MODE_NONE && mode != SYM_MODE_COLUMN && mode != SYM_MODE_TABLE) {
+        return false;
+    }
+    if (policies.size() > 4096) return false;
+    for (const auto &p : policies) {
+        if (p.table.empty() || p.column.empty() ||
+            p.table.size() > 0xFFFF || p.column.size() > 0xFFFF ||
+            p.key_version <= 0 || p.key_mode < 0 || p.key_mode > 3 ||
+            p.algo_mode < 0 || p.algo_mode > 3 ||
+            p.encode_type < 0 || p.encode_type > 1) {
+            return false;
+        }
+    }
+
+    bool useEnvelope = (rootKey != nullptr);
+    if (useEnvelope && (!password || passwordLen <= 0)) return false;
+    if (rootKey == nullptr && password != nullptr && passwordLen > 0) return false;
+    unsigned int kdfIters = (iterations > 0) ? (unsigned int)iterations
+                                             : SYM_PASSWORD_KDF_ITERATIONS_DEFAULT;
+    unsigned char salt[16] = {0};
+    unsigned char kek[32] = {0}, wrapKey[32] = {0}, macKey[32] = {0};
+    std::vector<unsigned char> wrapped;
+    uint8_t flags = 0;
+    if (useEnvelope) {
+        if (RAND_bytes(salt, sizeof(salt)) != 1) return false;
+        if (!deriveKekFromPassword(password, passwordLen, salt, kdfIters, kek)) {
+            OPENSSL_cleanse(kek, sizeof(kek));
+            return false;
+        }
+        if (!deriveV3Subkey(kek, "sym-v3-wrap-key", wrapKey) ||
+            !deriveV3Subkey(kek, "sym-v3-mac-key", macKey) ||
+            !aesGcmWrap(wrapKey, rootKey, SYM_DEK_SIZE, wrapped)) {
+            OPENSSL_cleanse(kek, sizeof(kek));
+            OPENSSL_cleanse(wrapKey, sizeof(wrapKey));
+            OPENSSL_cleanse(macKey, sizeof(macKey));
+            return false;
+        }
+        flags |= 0x01u;
+    }
+
+    std::vector<unsigned char> body;
+    body.insert(body.end(), SYM_SIDECAR_MAGIC, SYM_SIDECAR_MAGIC + 8);
+    unsigned char u16[2];
+    unsigned char u32[4];
+    putU16LE(u16, SYM_SIDECAR_VERSION_V3);
+    body.insert(body.end(), u16, u16 + 2);
+    body.push_back((unsigned char)mode);
+    body.push_back(SYM_SIDECAR_KEYMODE_NONE);
+    body.push_back(flags);
+    body.push_back(0); // reserved
+    body.insert(body.end(), salt, salt + 16);
+    putU32LE(u32, useEnvelope ? kdfIters : 0);
+    body.insert(body.end(), u32, u32 + 4);
+    putU16LE(u16, (uint16_t)wrapped.size());
+    body.insert(body.end(), u16, u16 + 2);
+    putU32LE(u32, (uint32_t)policies.size());
+    body.insert(body.end(), u32, u32 + 4);
+    if (!wrapped.empty()) body.insert(body.end(), wrapped.begin(), wrapped.end());
+
+    for (const auto &p : policies) {
+        putU16LE(u16, (uint16_t)p.table.size());
+        body.insert(body.end(), u16, u16 + 2);
+        body.insert(body.end(), p.table.begin(), p.table.end());
+        putU16LE(u16, (uint16_t)p.column.size());
+        body.insert(body.end(), u16, u16 + 2);
+        body.insert(body.end(), p.column.begin(), p.column.end());
+        putU32LE(u32, (uint32_t)p.key_version);
+        body.insert(body.end(), u32, u32 + 4);
+        body.push_back((unsigned char)p.key_mode);
+        body.push_back((unsigned char)p.algo_mode);
+        body.push_back((unsigned char)p.encode_type);
+        body.push_back(0);
+    }
+
+    unsigned char digest[32] = {0};
+    if (useEnvelope) {
+        computeSymHmac(macKey, 32, body.data(), body.size(), digest);
+    } else {
+        unsigned int digestLen = 0;
+        if (EVP_Digest(body.data(), body.size(), digest, &digestLen,
+                       EVP_sha256(), nullptr) != 1 || digestLen != 32) {
+            OPENSSL_cleanse(kek, sizeof(kek));
+            OPENSSL_cleanse(wrapKey, sizeof(wrapKey));
+            OPENSSL_cleanse(macKey, sizeof(macKey));
+            return false;
+        }
+    }
+    body.insert(body.end(), digest, digest + 32);
+
+    FILE *f = fopen(path.c_str(), "wb");
+    bool ok = false;
+    if (f) {
+        ok = fwrite(body.data(), 1, body.size(), f) == body.size();
+        ok = (fflush(f) == 0) && ok;
+        if (fclose(f) != 0) ok = false;
+    }
+    OPENSSL_cleanse(salt, sizeof(salt));
+    OPENSSL_cleanse(kek, sizeof(kek));
+    OPENSSL_cleanse(wrapKey, sizeof(wrapKey));
+    OPENSSL_cleanse(macKey, sizeof(macKey));
+    OPENSSL_cleanse(digest, sizeof(digest));
+    return ok;
+}
+
+static SymphonyError readSymSidecarV3(const std::string &path,
+                                      const char *password, int passwordLen,
+                                      SymV3Info *out, bool *outVerified) {
+    if (!out) return SYM_ERR_INTERNAL;
+    if (outVerified) *outVerified = false;
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return SYM_ERR_NOT_FOUND;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size < 72 || size > 16 * 1024 * 1024) {
+        fclose(f);
+        return (size < 0) ? SYM_ERR_METADATA : SYM_ERR_NOT_SYMPHONY_DB;
+    }
+    std::vector<unsigned char> buf((size_t)size);
+    bool readOk = fread(buf.data(), 1, (size_t)size, f) == (size_t)size;
+    fclose(f);
+    if (!readOk) return SYM_ERR_METADATA;
+    if (memcmp(buf.data(), SYM_SIDECAR_MAGIC, 8) != 0) return SYM_ERR_NOT_SYMPHONY_DB;
+    uint16_t version = getU16LE(buf.data() + 8);
+    if (version > SYM_SIDECAR_VERSION_V3) return SYM_ERR_VERSION_TOO_NEW;
+    if (version != SYM_SIDECAR_VERSION_V3) return SYM_ERR_METADATA;
+
+    size_t bodyEnd = (size_t)size - 32;
+    size_t pos = 10;
+    uint8_t mode = buf[pos++];
+    uint8_t keyMode = buf[pos++];
+    uint8_t flags = buf[pos++];
+    uint8_t reserved = buf[pos++];
+    if (keyMode != SYM_SIDECAR_KEYMODE_NONE || (flags & 0xFEu) != 0 || reserved != 0) {
+        return SYM_ERR_METADATA;
+    }
+    if (mode != SYM_MODE_NONE && mode != SYM_MODE_COLUMN && mode != SYM_MODE_TABLE) {
+        return SYM_ERR_METADATA;
+    }
+    unsigned char salt[16];
+    memcpy(salt, buf.data() + pos, 16);
+    pos += 16;
+    if (pos + 4 + 2 + 4 > bodyEnd) return SYM_ERR_METADATA;
+    uint32_t iterations = getU32LE(buf.data() + pos);
+    pos += 4;
+    size_t wrappedLen = getU16LE(buf.data() + pos);
+    pos += 2;
+    uint32_t columnCount = getU32LE(buf.data() + pos);
+    pos += 4;
+    if (columnCount > 4096 || pos > bodyEnd || wrappedLen > bodyEnd - pos) {
+        return SYM_ERR_METADATA;
+    }
+    std::vector<unsigned char> wrapped(buf.begin() + (long)pos, buf.begin() + (long)(pos + wrappedLen));
+    pos += wrappedLen;
+
+    std::vector<SymV3ColumnPolicy> policies;
+    policies.reserve(columnCount);
+    for (uint32_t i = 0; i < columnCount; i++) {
+        if (pos + 2 > bodyEnd) return SYM_ERR_METADATA;
+        size_t tlen = getU16LE(buf.data() + pos);
+        pos += 2;
+        if (tlen == 0 || tlen > 1024 || pos + tlen + 2 > bodyEnd) return SYM_ERR_METADATA;
+        SymV3ColumnPolicy p;
+        p.table.assign((const char *)buf.data() + pos, tlen);
+        pos += tlen;
+        size_t clen = getU16LE(buf.data() + pos);
+        pos += 2;
+        if (clen == 0 || clen > 1024 || pos + clen + 8 > bodyEnd) return SYM_ERR_METADATA;
+        p.column.assign((const char *)buf.data() + pos, clen);
+        pos += clen;
+        p.key_version = (int)getU32LE(buf.data() + pos);
+        pos += 4;
+        p.key_mode = buf[pos++];
+        p.algo_mode = buf[pos++];
+        p.encode_type = buf[pos++];
+        pos++; // reserved
+        if (p.key_version <= 0 || p.key_mode > 3 || p.algo_mode > 3 || p.encode_type > 1) {
+            return SYM_ERR_METADATA;
+        }
+        policies.push_back(p);
+    }
+    if (pos != bodyEnd) return SYM_ERR_METADATA;
+
+    const unsigned char *trailer = buf.data() + bodyEnd;
+    bool hasEnvelope = (flags & 0x01u) != 0;
+    bool hasRoot = false;
+    unsigned char rootKey[32] = {0};
+    bool verified = false;
+    if (hasEnvelope) {
+        if (wrappedLen != SYM_WRAP_BLOB_SIZE || iterations == 0) return SYM_ERR_METADATA;
+        if (password && passwordLen > 0) {
+            unsigned char kek[32] = {0}, wrapKey[32] = {0}, macKey[32] = {0};
+            if (!deriveKekFromPassword(password, passwordLen, salt, iterations, kek)) {
+                OPENSSL_cleanse(kek, sizeof(kek));
+                return SYM_ERR_KEY;
+            }
+            if (!deriveV3Subkey(kek, "sym-v3-wrap-key", wrapKey) ||
+                !deriveV3Subkey(kek, "sym-v3-mac-key", macKey)) {
+                OPENSSL_cleanse(kek, sizeof(kek));
+                OPENSSL_cleanse(wrapKey, sizeof(wrapKey));
+                OPENSSL_cleanse(macKey, sizeof(macKey));
+                return SYM_ERR_KEY;
+            }
+            unsigned char calcMac[32] = {0};
+            computeSymHmac(macKey, 32, buf.data(), bodyEnd, calcMac);
+            bool macOk = CRYPTO_memcmp(calcMac, trailer, 32) == 0;
+            OPENSSL_cleanse(calcMac, sizeof(calcMac));
+            if (!macOk) {
+                OPENSSL_cleanse(kek, sizeof(kek));
+                OPENSSL_cleanse(wrapKey, sizeof(wrapKey));
+                OPENSSL_cleanse(macKey, sizeof(macKey));
+                return SYM_ERR_KEY_MISMATCH;
+            }
+            std::vector<unsigned char> unwrapped;
+            bool unwrapOk = aesGcmUnwrap(wrapKey, wrapped.data(), wrapped.size(), unwrapped) &&
+                            unwrapped.size() == SYM_DEK_SIZE;
+            if (unwrapOk) {
+                memcpy(rootKey, unwrapped.data(), SYM_DEK_SIZE);
+                hasRoot = true;
+                verified = true;
+            }
+            if (!unwrapped.empty()) OPENSSL_cleanse(unwrapped.data(), unwrapped.size());
+            OPENSSL_cleanse(kek, sizeof(kek));
+            OPENSSL_cleanse(wrapKey, sizeof(wrapKey));
+            OPENSSL_cleanse(macKey, sizeof(macKey));
+            if (!unwrapOk) {
+                OPENSSL_cleanse(rootKey, sizeof(rootKey));
+                return SYM_ERR_METADATA;
+            }
+        }
+    } else {
+        if (wrappedLen != 0) return SYM_ERR_METADATA;
+        unsigned char digest[32] = {0};
+        unsigned int digestLen = 0;
+        if (EVP_Digest(buf.data(), bodyEnd, digest, &digestLen, EVP_sha256(), nullptr) != 1 ||
+            digestLen != 32 || CRYPTO_memcmp(digest, trailer, 32) != 0) {
+            OPENSSL_cleanse(digest, sizeof(digest));
+            return SYM_ERR_METADATA;
+        }
+        verified = true;
+        OPENSSL_cleanse(digest, sizeof(digest));
+    }
+
+    out->mode = mode;
+    out->key_mode = keyMode;
+    out->flags = flags;
+    memcpy(out->salt, salt, 16);
+    out->iterations = iterations;
+    out->wrappedKey = std::move(wrapped);
+    out->policies = std::move(policies);
+    out->hasRootKey = hasRoot;
+    if (hasRoot) memcpy(out->rootKey, rootKey, 32);
+    OPENSSL_cleanse(rootKey, sizeof(rootKey));
+    if (outVerified) *outVerified = verified;
+    return SYM_OK;
+}
+
 // 打开/重开 sqlite 句柄并验证密钥（供主密码模式与 unlock 复用）
+static bool isPlainSqliteFile(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    char head[16];
+    size_t got = fread(head, 1, sizeof(head), f);
+    fclose(f);
+    return got == sizeof(head) && memcmp(head, "SQLite format 3", 16) == 0;
+}
+
+static SymphonyError openUnencryptedInternal(const char *path, const SymEncryptConfig *config,
+                                             SymphonyDB **outDB) {
+    if (!path || !outDB) return SYM_ERR_INTERNAL;
+    if (!fileExists(path)) return SYM_ERR_NOT_FOUND;
+    std::string sidecar = symSidecarPath(path, config);
+    bool hasSidecar = fileExists(sidecar.c_str());
+    SymEncryptMode mode = SYM_MODE_NONE;
+    if (hasSidecar) {
+        uint8_t fileMode = 0, fileKeyMode = 0;
+        uint16_t version = 0;
+        SymphonyError err = peekSymSidecar(path, config, &fileMode, &fileKeyMode, &version);
+        if (err != SYM_OK) return err;
+        if (version != SYM_SIDECAR_VERSION_V3) return SYM_ERR_MODE_MISMATCH;
+        SymV3Info info;
+        err = readSymSidecarV3(sidecar, nullptr, 0, &info, nullptr);
+        if (err != SYM_OK) return err;
+        if (info.mode != SYM_MODE_NONE && info.mode != SYM_MODE_COLUMN &&
+            info.mode != SYM_MODE_TABLE) {
+            return SYM_ERR_METADATA;
+        }
+        if (config && config->mode != 0 && config->mode != (SymEncryptMode)info.mode) {
+            return SYM_ERR_MODE_MISMATCH;
+        }
+        mode = (SymEncryptMode)info.mode;
+    } else {
+        if (!isPlainSqliteFile(path)) return SYM_ERR_MODE_MISMATCH;
+        if (config && config->mode != 0 && config->mode != SYM_MODE_NONE) {
+            return SYM_ERR_MODE_MISMATCH;
+        }
+        mode = SYM_MODE_NONE;
+    }
+    sqlite3 *handle = nullptr;
+    int rc = sqlite3_open(path, &handle);
+    if (rc != SQLITE_OK) {
+        if (handle) sqlite3_close(handle);
+        return SYM_ERR_OPEN;
+    }
+    auto *db = new SymphonyDB();
+    db->handle = handle;
+    db->filePath = path;
+    db->keyMode = SYM_KEY_MODE_NONE;
+    db->encryptMode = mode;
+    SymphonyError schemaErr = applySchema(db);
+    if (schemaErr != SYM_OK) {
+        sqlite3_close(db->handle);
+        delete db;
+        return schemaErr;
+    }
+    sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
+    registerOpenDbPath(db->filePath);
+    *outDB = db;
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_unencrypted(
+    const char *path, SymphonyDB **outDB) {
+    if (!path || !outDB) return SYM_ERR_INTERNAL;
+    auto *db = new SymphonyDB();
+    db->filePath = path;
+    db->keyMode = SYM_KEY_MODE_NONE;
+    db->encryptMode = SYM_MODE_NONE;
+    int rc = sqlite3_open(path, &db->handle);
+    if (rc != SQLITE_OK) {
+        setSymLastError(db, SYM_ERR_OPEN, sqlite3_errmsg(db->handle));
+        if (db->handle) sqlite3_close(db->handle);
+        delete db;
+        return SYM_ERR_OPEN;
+    }
+    SymphonyError schemaErr = applySchema(db);
+    if (schemaErr != SYM_OK) {
+        sqlite3_close(db->handle);
+        delete db;
+        return schemaErr;
+    }
+    sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
+    std::vector<SymV3ColumnPolicy> policies;
+    if (!writeSymSidecarV3(std::string(path) + ".sym", SYM_MODE_NONE, policies,
+                           nullptr, 0, 0, nullptr)) {
+        sqlite3_close(db->handle);
+        delete db;
+        return SYM_ERR_METADATA;
+    }
+    registerOpenDbPath(db->filePath);
+    *outDB = db;
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_unencrypted(
+    const char *path, SymphonyDB **outDB) {
+    return openUnencryptedInternal(path, nullptr, outDB);
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_inspect_encryption(
+    const char *path, SymEncryptionInfo *outInfo) {
+    if (!path || !outInfo) return SYM_ERR_INTERNAL;
+    if (outInfo->struct_size != sizeof(SymEncryptionInfo) && outInfo->struct_size != 0) {
+        return SYM_ERR_INTERNAL;
+    }
+    memset(outInfo, 0, sizeof(SymEncryptionInfo));
+    outInfo->struct_size = (uint32_t)sizeof(SymEncryptionInfo);
+    outInfo->version = 1;
+    outInfo->exists = fileExists(path) ? 1 : 0;
+    outInfo->key_mode = SYM_KEY_MODE_NONE;
+    if (!outInfo->exists) return SYM_ERR_NOT_FOUND;
+
+    std::string sidecar = std::string(path) + ".sym";
+    if (fileExists(sidecar.c_str())) {
+        uint8_t fileMode = 0, fileKeyMode = 0;
+        uint16_t version = 0;
+        SymphonyError err = peekSymSidecar(path, nullptr, &fileMode, &fileKeyMode, &version);
+        if (err != SYM_OK) return err;
+        outInfo->sidecar_version = (int)version;
+        if (version == SYM_SIDECAR_VERSION_V3) {
+            SymV3Info info;
+            err = readSymSidecarV3(sidecar, nullptr, 0, &info, nullptr);
+            if (err != SYM_OK) return err;
+            outInfo->page_encrypted = 0;
+            outInfo->encrypt_mode = (int)info.mode;
+            outInfo->column_count = (int)info.policies.size();
+            int maxVer = 0;
+            for (const auto &p : info.policies) {
+                if (p.key_version > maxVer) maxVer = p.key_version;
+            }
+            outInfo->key_version = maxVer;
+            outInfo->key_mode = SYM_KEY_MODE_NONE;
+        } else {
+            outInfo->page_encrypted = 1;
+            outInfo->encrypt_mode = (int)fileMode;
+            outInfo->key_mode = (int)fileKeyMode;
+            outInfo->key_version = 1;
+        }
+        return SYM_OK;
+    }
+    if (isPlainSqliteFile(path)) {
+        outInfo->page_encrypted = 0;
+        outInfo->encrypt_mode = (int)SYM_MODE_NONE;
+        outInfo->column_count = 0;
+        outInfo->key_version = 0;
+        return SYM_OK;
+    }
+    // 旧库无 .sym 但非明文 SQLite 头：兼容 legacy 整库加密（无密钥无法确认 keyMode）
+    outInfo->page_encrypted = 1;
+    outInfo->encrypt_mode = (int)SYM_MODE_WHOLE_DB;
+    outInfo->key_mode = SYM_KEY_MODE_NONE;
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_get_column_root_key(
+    const char *path, const char *password, int passwordLen,
+    unsigned char *outKey, int outCap) {
+    if (!path || !password || passwordLen <= 0 || !outKey ||
+        outCap < (int)SYM_DEK_SIZE) {
+        return SYM_ERR_INTERNAL;
+    }
+    std::string sidecar = std::string(path) + ".sym";
+    if (!fileExists(sidecar.c_str())) return SYM_ERR_NOT_FOUND;
+    SymV3Info info;
+    SymphonyError err = readSymSidecarV3(sidecar, password, passwordLen, &info, nullptr);
+    if (err != SYM_OK) return err;
+    if (!info.hasRootKey) return SYM_ERR_KEY;
+    memcpy(outKey, info.rootKey, SYM_DEK_SIZE);
+    return SYM_OK;
+}
+
 static SymphonyError openHandleWithKey(SymphonyDB *db, const unsigned char *key, int keyLen) {
     if (!db || !key || keyLen <= 0) return SYM_ERR_INTERNAL;
     sqlite3 *h = nullptr;
@@ -2213,7 +2763,13 @@ static SymphonyError openPasswordDb(const char *path, const SymEncryptConfig *co
 
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_with_config(
     const char *path, const SymEncryptConfig *config, int key_mode, SymphonyDB **outDB) {
-    if (!path || !outDB || key_mode < 0 || key_mode > 4) return SYM_ERR_INTERNAL;
+    if (!path || !outDB) return SYM_ERR_INTERNAL;
+    if (key_mode == SYM_KEY_MODE_NONE) {
+        if (config && config->mode != SYM_MODE_NONE) return SYM_ERR_MODE_MISMATCH;
+        return sym_db_create_unencrypted(path, outDB);
+    }
+    if (key_mode < 0 || key_mode > 4) return SYM_ERR_INTERNAL;
+    if (config && config->mode == SYM_MODE_NONE) return SYM_ERR_MODE_MISMATCH;
     SymEncryptConfig defaultCfg = {};
     if (!config) config = &defaultCfg;
     if (config->mode < SYM_MODE_WHOLE_DB || config->mode > SYM_MODE_HYBRID) return SYM_ERR_METADATA;
@@ -2289,6 +2845,9 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_with_config(
 
     // 兼容路径：旧库无 .sym，按 MODE_WHOLE_DB 识别
     if (!hasSidecar) {
+        if (config->mode == SYM_MODE_NONE) {
+            return openUnencryptedInternal(path, config, outDB);
+        }
         if (config->mode != 0 && config->mode != SYM_MODE_WHOLE_DB) return SYM_ERR_MODE_MISMATCH;
         SymphonyDB *db = nullptr;
         SymphonyError err;
@@ -2311,6 +2870,14 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_with_config(
     if (err != SYM_OK) return err;
     if (config->mode != 0 && config->mode != (SymEncryptMode)fileMode) {
         return SYM_ERR_MODE_MISMATCH;
+    }
+    // v3 sidecar：无页加密模式（NONE/COLUMN/TABLE）与列策略/KEK 信封
+    if (fileVersion == SYM_SIDECAR_VERSION_V3) {
+        if (fileMode != SYM_MODE_NONE && fileMode != SYM_MODE_COLUMN &&
+            fileMode != SYM_MODE_TABLE) {
+            return SYM_ERR_METADATA;
+        }
+        return openUnencryptedInternal(path, config, outDB);
     }
     // v2 sidecar 仅用于主密码模式（key_mode=4）
     if (fileVersion == SYM_SIDECAR_VERSION_V2 || fileKeyMode == 4) {
@@ -2527,6 +3094,18 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_unlock(
     if (!db) return SYM_ERR_INTERNAL;
     if (!db->locked) return SYM_OK;
 
+    if (db->keyMode == SYM_KEY_MODE_NONE) {
+        sqlite3 *h = nullptr;
+        if (sqlite3_open(db->filePath.c_str(), &h) != SQLITE_OK) {
+            if (h) sqlite3_close(h);
+            return SYM_ERR_OPEN;
+        }
+        applyConnectionPragmas(h);
+        db->handle = h;
+        db->locked = false;
+        return SYM_OK;
+    }
+
     if (db->keyMode == 4) {
         if (!password || passwordLen <= 0) return SYM_ERR_KEY;
         SymSidecarV2 sc;
@@ -2737,6 +3316,8 @@ SYMPHONYSQLITE_EXPORT const char *sym_db_last_error(SymphonyDB *db) {
             case SYM_ERR_KEY_MISMATCH:    return "Key mismatch (code 10); details suppressed";
             case SYM_ERR_MODE_MISMATCH:   return "Mode mismatch (code 11); details suppressed";
             case SYM_ERR_METADATA:        return "Metadata error (code 12); details suppressed";
+            case SYM_ERR_UNSUPPORTED:     return "Unsupported operation (code 14); details suppressed";
+            case SYM_ERR_MIGRATION:       return "Migration error (code 15); details suppressed";
             default: return "Error details suppressed";
         }
     }
@@ -2895,6 +3476,11 @@ bool openReaderConnection(SymphonyDB *db) {
     int rc = sqlite3_open(db->filePath.c_str(), &db->reader->handle);
     if (rc != SQLITE_OK) return false;
 
+    if (db->keyMode == SYM_KEY_MODE_NONE) {
+        applyConnectionPragmas(db->reader->handle);
+        return true;
+    }
+
     unsigned char aesKey[32];
     bool gotKey = false;
 
@@ -2989,6 +3575,7 @@ bool openReaderConnection(SymphonyDB *db) {
 static bool resolveDataKeyBytes(SymphonyDB *db, std::vector<unsigned char> *outKey) {
     if (!db || !outKey) return false;
     outKey->clear();
+    if (db->keyMode == SYM_KEY_MODE_NONE) return false;
     if (db->keyMode == 0 || db->keyMode == 4) {
         if (db->aesKeyPlain.empty()) return false;
         outKey->assign(db->aesKeyPlain.begin(), db->aesKeyPlain.end());
@@ -3122,6 +3709,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_rekey(
     const char *newAesKey,
     int keyLen) {
     if (!db || !db->handle || !newAesKey || keyLen <= 0) return SYM_ERR_INTERNAL;
+    if (db->keyMode == SYM_KEY_MODE_NONE) return SYM_ERR_UNSUPPORTED;
 
     // sqlite3mc 的 rekey 不支持 WAL 日志模式：先切 DELETE（隐含 checkpoint），完成后再恢复 WAL
     std::string prevJournalMode;
@@ -3183,6 +3771,40 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_backup(
     const char *backupPath) {
     if (!db || !db->handle || !backupPath) return SYM_ERR_INTERNAL;
 
+    // 无页加密库（NONE/明文，可能含 v3 列信封）：使用无密钥 Backup API 并仅复制 .sym
+    if (db->keyMode == SYM_KEY_MODE_NONE) {
+        sqlite3 *dst = nullptr;
+        if (sqlite3_open(backupPath, &dst) != SQLITE_OK) {
+            if (dst) sqlite3_close(dst);
+            setSymLastError(db, SYM_ERR_OPEN, "Cannot open backup destination");
+            return SYM_ERR_OPEN;
+        }
+        {
+            std::lock_guard<std::mutex> dbLock(db->mutex);
+            sqlite3_backup *bak = sqlite3_backup_init(dst, "main", db->handle, "main");
+            if (!bak) {
+                setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(dst));
+                sqlite3_close(dst);
+                return SYM_ERR_SQL;
+            }
+            int rc = sqlite3_backup_step(bak, -1);
+            sqlite3_backup_finish(bak);
+            if (rc != SQLITE_DONE) {
+                sqlite3_close(dst);
+                setSymLastError(db, SYM_ERR_SQL, "Backup copy failed before completion");
+                return SYM_ERR_SQL;
+            }
+        }
+        sqlite3_close(dst);
+        std::string srcPath = db->filePath;
+        if (!copySidecarFile(srcPath + ".sym", std::string(backupPath) + ".sym")) {
+            setSymLastError(db, SYM_ERR_METADATA, "Failed to copy mode sidecar file");
+            return SYM_ERR_METADATA;
+        }
+        std::remove((std::string(backupPath) + ".key").c_str());
+        return SYM_OK;
+    }
+
     // 1. 解析当前数据密钥（备份与源库使用同一密钥）
     std::vector<unsigned char> dataKey;
     if (!resolveDataKeyBytes(db, &dataKey)) {
@@ -3234,5 +3856,1859 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_backup(
     }
 
     OPENSSL_cleanse(dataKey.data(), dataKey.size());
+    return SYM_OK;
+}
+
+// ============================================================
+// ADR-020：选择性加密迁移（无页 NONE / 列 / 表 / 整库 / HYBRID）
+// ============================================================
+
+static const char *const MIGRATE_SUFFIXES[6] = {
+    "", ".key", ".sym", "-wal", "-shm", "-journal"
+};
+
+static std::string migrateTempBase(const std::string &dbPath) {
+    return dbPath + ".sym-migrate.tmp";
+}
+static std::string migrateBackupBase(const std::string &dbPath) {
+    return dbPath + ".sym-migrate.bak";
+}
+static std::string migrateJournalPath(const std::string &dbPath) {
+    return dbPath + ".sym-migrate.journal";
+}
+static std::string migrateLockPath(const std::string &dbPath) {
+    return dbPath + ".sym-migrate.lock";
+}
+static std::string migrateSidecarPath(const std::string &dbPath) {
+    return dbPath + ".sym";
+}
+
+static void syncFileToDisk(FILE *f) {
+    if (!f) return;
+    fflush(f);
+#ifdef _WIN32
+    _commit(_fileno(f));
+#else
+    fsync(fileno(f));
+#endif
+}
+
+static void removePathIfExists(const std::string &path) {
+    if (!path.empty()) std::remove(path.c_str());
+}
+
+static void wipeByteVector(std::vector<unsigned char> &v) {
+    if (!v.empty()) OPENSSL_cleanse(v.data(), v.size());
+    v.clear();
+}
+
+static bool writeMigrationJournal(const std::string &path, const char *state,
+                                  const bool orig[6]) {
+    FILE *f = fopen(path.c_str(), "wb");
+    if (!f) return false;
+    fprintf(f, "SYM_MIGRATE_JOURNAL_V1\nstate=%s\norig=%d %d %d %d %d %d\n",
+            state, orig[0] ? 1 : 0, orig[1] ? 1 : 0, orig[2] ? 1 : 0,
+            orig[3] ? 1 : 0, orig[4] ? 1 : 0, orig[5] ? 1 : 0);
+    syncFileToDisk(f);
+    return fclose(f) == 0;
+}
+
+static bool readMigrationJournal(const std::string &path, std::string &state,
+                                 bool orig[6]) {
+    std::string text = readFile(path.c_str());
+    if (text.empty()) return false;
+    size_t p = text.find("SYM_MIGRATE_JOURNAL_V1");
+    if (p == std::string::npos) return false;
+    size_t sp = text.find("state=");
+    if (sp == std::string::npos) return false;
+    sp += 6;
+    size_t se = text.find('\n', sp);
+    state = text.substr(sp, se == std::string::npos ? std::string::npos : se - sp);
+    if (!state.empty() && state.back() == '\r') state.pop_back();
+    size_t op = text.find("orig=");
+    if (op == std::string::npos) return false;
+    op += 5;
+    size_t oe = text.find('\n', op);
+    std::string origLine = text.substr(op, oe == std::string::npos ? std::string::npos : oe - op);
+    std::istringstream iss(origLine);
+    int vals[6] = {0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 6; i++) {
+        if (!(iss >> vals[i])) return false;
+        orig[i] = (vals[i] != 0);
+    }
+    return state == "prepared" || state == "backed_up" ||
+           state == "installing" || state == "installed";
+}
+
+static void cleanupTempGroup(const std::string &dbPath) {
+    std::string base = migrateTempBase(dbPath);
+    for (const char *suffix : MIGRATE_SUFFIXES) {
+        removePathIfExists(base + suffix);
+    }
+}
+
+static void cleanupBackupGroup(const std::string &dbPath) {
+    std::string base = migrateBackupBase(dbPath);
+    for (const char *suffix : MIGRATE_SUFFIXES) {
+        removePathIfExists(base + suffix);
+    }
+}
+
+static SymphonyError recoverMigrationInternal(const std::string &dbPath) {
+    std::string journal = migrateJournalPath(dbPath);
+    if (!fileExists(journal.c_str())) {
+        removePathIfExists(migrateLockPath(dbPath));
+        cleanupTempGroup(dbPath);
+        return SYM_OK;
+    }
+    std::string state;
+    bool orig[6] = {false, false, false, false, false, false};
+    if (!readMigrationJournal(journal, state, orig)) return SYM_ERR_MIGRATION;
+    bool installing = (state == "installing" || state == "installed");
+    std::string backupBase = migrateBackupBase(dbPath);
+    for (int i = 0; i < 6; i++) {
+        std::string oldPath = dbPath + MIGRATE_SUFFIXES[i];
+        std::string bakPath = backupBase + MIGRATE_SUFFIXES[i];
+        if (fileExists(bakPath.c_str())) {
+            removePathIfExists(oldPath);
+            if (std::rename(bakPath.c_str(), oldPath.c_str()) != 0) {
+                return SYM_ERR_MIGRATION;
+            }
+        } else if (installing && !orig[i]) {
+            removePathIfExists(oldPath);
+        }
+    }
+    cleanupTempGroup(dbPath);
+    removePathIfExists(journal);
+    removePathIfExists(migrateLockPath(dbPath));
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_recover_migration(const char *db_path) {
+    if (!db_path || !*db_path) return SYM_ERR_INTERNAL;
+    return recoverMigrationInternal(db_path);
+}
+
+static bool acquireMigrationLock(const std::string &dbPath) {
+    std::string path = migrateLockPath(dbPath);
+    if (fileExists(path.c_str())) return false;
+#ifdef _WIN32
+    int fd = _open(path.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY,
+                   _S_IREAD | _S_IWRITE);
+    if (fd < 0) return false;
+    _close(fd);
+#else
+    int fd = ::open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd < 0) return false;
+    ::close(fd);
+#endif
+    return true;
+}
+
+struct MigrationLockGuard {
+    std::string dbPath;
+    bool owned = false;
+    explicit MigrationLockGuard(const std::string &p) : dbPath(p) {}
+    ~MigrationLockGuard() {
+        if (owned) removePathIfExists(migrateLockPath(dbPath));
+    }
+};
+
+struct MigColSpec {
+    std::string table;
+    std::string column;
+    int key_mode = 0;
+    int key_version = 1;
+    int algo_mode = 0;
+    int encode_type = 0;
+    std::vector<unsigned char> key_bytes;
+    bool auto_key = false;
+    std::string public_pem;
+    std::string private_pem;
+    std::string storage_dir;
+    std::string password;
+};
+
+static std::string migColId(const std::string &table, const std::string &column) {
+    return table + std::string(1, '\x1F') + column;
+}
+
+static SymColCryptoConfig makeColCryptoConfig(const MigColSpec &s) {
+    SymColCryptoConfig c;
+    memset(&c, 0, sizeof(c));
+    c.table = s.table.c_str();
+    c.column = s.column.c_str();
+    c.keyMode = s.key_mode;
+    c.aesKey = s.key_bytes.empty() ? nullptr : (const char *)s.key_bytes.data();
+    c.aesKeyLen = (int)s.key_bytes.size();
+    c.mode = s.algo_mode;
+    c.encodeType = s.encode_type;
+    c.keyVersion = s.key_version;
+    c.publicKeyPEM = s.public_pem.empty() ? nullptr : s.public_pem.c_str();
+    c.privateKeyPEM = s.private_pem.empty() ? nullptr : s.private_pem.c_str();
+    c.storageDir = s.storage_dir.empty() ? nullptr : s.storage_dir.c_str();
+    c.password = s.password.empty() ? nullptr : s.password.c_str();
+    return c;
+}
+
+static void wipeColSpecs(std::map<std::string, MigColSpec> &specs) {
+    for (auto &kv : specs) {
+        wipeByteVector(kv.second.key_bytes);
+        if (!kv.second.password.empty()) OPENSSL_cleanse(&kv.second.password[0], kv.second.password.size());
+        if (!kv.second.private_pem.empty()) OPENSSL_cleanse(&kv.second.private_pem[0], kv.second.private_pem.size());
+    }
+}
+
+static std::string quoteIdent(const std::string &name) {
+    std::string out = "\"";
+    for (char ch : name) {
+        if (ch == '"') out += "\"\"";
+        else out += ch;
+    }
+    out += "\"";
+    return out;
+}
+
+struct MigTableCol {
+    std::string name;
+    std::string type;
+    int pk = 0;
+    int hidden = 0;
+};
+
+static bool getTableColumns(sqlite3 *handle, const std::string &table,
+                            std::vector<MigTableCol> &cols) {
+    cols.clear();
+    std::string sql = "PRAGMA table_xinfo(" + quoteIdent(table) + ")";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(handle, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) return false;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        MigTableCol c;
+        const unsigned char *nm = sqlite3_column_text(stmt, 1);
+        const unsigned char *tp = sqlite3_column_text(stmt, 2);
+        c.name = nm ? (const char *)nm : "";
+        c.type = tp ? (const char *)tp : "";
+        c.pk = sqlite3_column_int(stmt, 5);
+        c.hidden = sqlite3_column_int(stmt, 6);
+        cols.push_back(c);
+    }
+    sqlite3_finalize(stmt);
+    return !cols.empty();
+}
+
+static bool isTextDeclaredType(const std::string &type) {
+    std::string upper;
+    upper.reserve(type.size());
+    for (char ch : type) upper += (char)std::toupper((unsigned char)ch);
+    return upper.find("TEXT") != std::string::npos;
+}
+
+static bool tableIsWithoutRowid(sqlite3 *handle, const std::string &table) {
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(handle, "PRAGMA table_list", -1, &stmt, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    bool wr = false;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const unsigned char *nm = sqlite3_column_text(stmt, 1);
+        if (nm && table == (const char *)nm) {
+            wr = sqlite3_column_int(stmt, 4) != 0;
+            break;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return wr;
+}
+
+static bool columnIsIndexedOrForeignKey(sqlite3 *handle, const std::string &table,
+                                        const std::string &column) {
+    std::string idxSql = "PRAGMA index_list(" + quoteIdent(table) + ")";
+    sqlite3_stmt *stmt = nullptr;
+    bool found = false;
+    if (sqlite3_prepare_v2(handle, idxSql.c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
+        std::vector<std::string> idxNames;
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char *nm = sqlite3_column_text(stmt, 1);
+            if (nm) idxNames.push_back((const char *)nm);
+        }
+        sqlite3_finalize(stmt);
+        for (const auto &idx : idxNames) {
+            std::string infoSql = "PRAGMA index_info(" + quoteIdent(idx) + ")";
+            sqlite3_stmt *is = nullptr;
+            if (sqlite3_prepare_v2(handle, infoSql.c_str(), -1, &is, nullptr) == SQLITE_OK) {
+                while (sqlite3_step(is) == SQLITE_ROW) {
+                    const unsigned char *nm = sqlite3_column_text(is, 2);
+                    if (nm && column == (const char *)nm) { found = true; break; }
+                }
+                sqlite3_finalize(is);
+            }
+            if (found) break;
+        }
+    }
+    if (found) return true;
+    std::string fkSql = "PRAGMA foreign_key_list(" + quoteIdent(table) + ")";
+    stmt = nullptr;
+    if (sqlite3_prepare_v2(handle, fkSql.c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char *from = sqlite3_column_text(stmt, 3);
+            if (from && column == (const char *)from) { found = true; break; }
+        }
+        sqlite3_finalize(stmt);
+    }
+    if (found) return true;
+    // 检查是否有其它表的外键引用同一张表/列（主键/唯一/普通列被引用时也不允许列加密）
+    stmt = nullptr;
+    if (sqlite3_prepare_v2(handle,
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '_sym_%'",
+            -1, &stmt, nullptr) == SQLITE_OK) {
+        std::vector<std::string> tables;
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char *nm = sqlite3_column_text(stmt, 0);
+            if (nm) tables.push_back((const char *)nm);
+        }
+        sqlite3_finalize(stmt);
+        for (const auto &t : tables) {
+            std::string fk = "PRAGMA foreign_key_list(" + quoteIdent(t) + ")";
+            sqlite3_stmt *fs = nullptr;
+            if (sqlite3_prepare_v2(handle, fk.c_str(), -1, &fs, nullptr) == SQLITE_OK) {
+                while (sqlite3_step(fs) == SQLITE_ROW) {
+                    const unsigned char *refTable = sqlite3_column_text(fs, 2);
+                    const unsigned char *to = sqlite3_column_text(fs, 4);
+                    if (refTable && to && table == (const char *)refTable &&
+                        column == (const char *)to) {
+                        found = true;
+                        break;
+                    }
+                }
+                sqlite3_finalize(fs);
+            }
+            if (found) break;
+        }
+    }
+    return found;
+}
+
+static SymphonyError validateSupportedColumn(sqlite3 *handle, const std::string &table,
+                                             const std::string &column) {
+    if (table.empty() || column.empty()) return SYM_ERR_UNSUPPORTED;
+    if (tableIsWithoutRowid(handle, table)) return SYM_ERR_UNSUPPORTED;
+    std::vector<MigTableCol> cols;
+    if (!getTableColumns(handle, table, cols)) return SYM_ERR_UNSUPPORTED;
+    const MigTableCol *found = nullptr;
+    for (const auto &c : cols) {
+        if (c.name == column) { found = &c; break; }
+    }
+    if (!found) return SYM_ERR_UNSUPPORTED;
+    if (found->pk != 0 || found->hidden != 0) return SYM_ERR_UNSUPPORTED;
+    if (!isTextDeclaredType(found->type)) return SYM_ERR_UNSUPPORTED;
+    if (columnIsIndexedOrForeignKey(handle, table, column)) return SYM_ERR_UNSUPPORTED;
+    return SYM_OK;
+}
+
+static SymphonyError expandTableSpec(sqlite3 *handle, const std::string &table,
+                                     const SymColCryptoConfig *srcConfig, MigColSpec *outTemplate,
+                                     std::map<std::string, MigColSpec> &out) {
+    if (tableIsWithoutRowid(handle, table)) return SYM_ERR_UNSUPPORTED;
+    std::vector<MigTableCol> cols;
+    if (!getTableColumns(handle, table, cols) || cols.empty()) return SYM_ERR_UNSUPPORTED;
+    // 表=所有受支持列逐列策略：任一列不受支持则预检拒绝，禁止静默跳过
+    for (const auto &c : cols) {
+        if (validateSupportedColumn(handle, table, c.name) != SYM_OK) {
+            return SYM_ERR_UNSUPPORTED;
+        }
+    }
+    for (const auto &c : cols) {
+        MigColSpec spec = *outTemplate;
+        spec.table = table;
+        spec.column = c.name;
+        if (srcConfig && srcConfig->keyMode == 0 && srcConfig->aesKey &&
+            srcConfig->aesKeyLen > 0) {
+            spec.key_bytes.assign((const unsigned char *)srcConfig->aesKey,
+                                  (const unsigned char *)srcConfig->aesKey + srcConfig->aesKeyLen);
+        }
+        std::string id = migColId(spec.table, spec.column);
+        if (out.find(id) != out.end()) return SYM_ERR_METADATA;
+        out.emplace(id, std::move(spec));
+    }
+    return SYM_OK;
+}
+
+static SymphonyError expandColumnConfigs(sqlite3 *handle,
+                                         const SymColCryptoConfig *arr, size_t count,
+                                         std::map<std::string, MigColSpec> &out) {
+    out.clear();
+    if (!arr || count == 0) return SYM_OK;
+    for (size_t i = 0; i < count; i++) {
+        const SymColCryptoConfig &c = arr[i];
+        if (!c.table || !*c.table) return SYM_ERR_INTERNAL;
+        if (c.keyMode < 0 || c.keyMode > 3) return SYM_ERR_INTERNAL;
+        int keyVersion = c.keyVersion > 0 ? c.keyVersion : 1;
+        int algoMode = (c.mode >= 0 && c.mode <= 3) ? c.mode : 0;
+        int encodeType = (c.encodeType >= 0 && c.encodeType <= 1) ? c.encodeType : 0;
+        MigColSpec spec;
+        spec.table = c.table;
+        spec.key_mode = c.keyMode;
+        spec.key_version = keyVersion;
+        spec.algo_mode = algoMode;
+        spec.encode_type = encodeType;
+        spec.public_pem = c.publicKeyPEM ? c.publicKeyPEM : "";
+        spec.private_pem = c.privateKeyPEM ? c.privateKeyPEM : "";
+        spec.storage_dir = c.storageDir ? c.storageDir : "";
+        spec.password = c.password ? c.password : "";
+        if (c.keyMode == 0 && c.aesKey) {
+            size_t len = c.aesKeyLen > 0 ? (size_t)c.aesKeyLen : strlen(c.aesKey);
+            if (len == 0) return SYM_ERR_KEY;
+            spec.key_bytes.assign((const unsigned char *)c.aesKey,
+                                  (const unsigned char *)c.aesKey + len);
+        }
+        if (!c.column || !*c.column) {
+            SymphonyError err = expandTableSpec(handle, spec.table, &c, &spec, out);
+            if (err != SYM_OK) return err;
+        } else {
+            spec.column = c.column;
+            SymphonyError err = validateSupportedColumn(handle, spec.table, spec.column);
+            if (err != SYM_OK) return err;
+            std::string id = migColId(spec.table, spec.column);
+            if (out.find(id) != out.end()) return SYM_ERR_METADATA;
+            out.emplace(id, std::move(spec));
+        }
+    }
+    return SYM_OK;
+}
+
+struct MigrationSourceProfile {
+    SymEncryptMode mode = SYM_MODE_NONE;
+    bool pageOn = false;
+    int pageKeyMode = SYM_KEY_MODE_NONE;
+    uint16_t sidecarVersion = 0;
+    std::vector<unsigned char> pageKey;
+    std::map<int, std::vector<unsigned char>> symRing;
+    std::vector<unsigned char> rootKey;
+    bool hasRootKey = false;
+    std::vector<SymV3ColumnPolicy> v3Policies;
+
+    MigrationSourceProfile() = default;
+    MigrationSourceProfile(const MigrationSourceProfile &) = delete;
+    MigrationSourceProfile &operator=(const MigrationSourceProfile &) = delete;
+    ~MigrationSourceProfile() {
+        wipeByteVector(pageKey);
+        wipeByteVector(rootKey);
+        for (auto &kv : symRing) wipeByteVector(kv.second);
+    }
+};
+
+static SymphonyError deriveMigrationSourceProfile(const SymMigrationConfig *cfg,
+                                                  MigrationSourceProfile *sp) {
+    if (!cfg || !sp || !cfg->db_path || !*cfg->db_path) return SYM_ERR_INTERNAL;
+    std::string dbPath = cfg->db_path;
+    if (!fileExists(dbPath.c_str())) return SYM_ERR_NOT_FOUND;
+    if (cfg->source_config && cfg->source_config->sym_path &&
+        *cfg->source_config->sym_path) {
+        if (migrateSidecarPath(dbPath) != cfg->source_config->sym_path) {
+            return SYM_ERR_UNSUPPORTED;
+        }
+    }
+    std::string sidecar = migrateSidecarPath(dbPath);
+    if (fileExists(sidecar.c_str())) {
+        uint8_t fileMode = 0, fileKeyMode = 0;
+        uint16_t version = 0;
+        SymphonyError err = peekSymSidecar(dbPath.c_str(), nullptr, &fileMode,
+                                           &fileKeyMode, &version);
+        if (err != SYM_OK) return err;
+        sp->sidecarVersion = version;
+        if (version == SYM_SIDECAR_VERSION_V3) {
+            SymV3Info info;
+            err = readSymSidecarV3(sidecar, cfg->source_column_password,
+                                   cfg->source_column_password_len, &info, nullptr);
+            if (err != SYM_OK) return err;
+            if (info.mode != SYM_MODE_NONE && info.mode != SYM_MODE_COLUMN &&
+                info.mode != SYM_MODE_TABLE) {
+                return SYM_ERR_METADATA;
+            }
+            sp->mode = (SymEncryptMode)info.mode;
+            sp->pageOn = false;
+            sp->pageKeyMode = SYM_KEY_MODE_NONE;
+            sp->v3Policies = info.policies;
+            sp->hasRootKey = info.hasRootKey;
+            if (info.hasRootKey) {
+                sp->rootKey.assign(info.rootKey, info.rootKey + SYM_DEK_SIZE);
+            }
+            return SYM_OK;
+        }
+        if (version == SYM_SIDECAR_VERSION_V2) {
+            if (fileKeyMode != 4) return SYM_ERR_METADATA;
+            if (cfg->source_key_mode >= 0 && cfg->source_key_mode != 4) {
+                return SYM_ERR_MODE_MISMATCH;
+            }
+            if (!cfg->source_config || !cfg->source_config->master_key ||
+                cfg->source_config->master_key_len <= 0) {
+                return SYM_ERR_KEY;
+            }
+            SymEncryptConfig scfg = *cfg->source_config;
+            scfg.sym_path = sidecar.c_str();
+            SymSidecarV2 sc;
+            err = readSymSidecarV2(dbPath.c_str(), &scfg,
+                                   cfg->source_config->master_key,
+                                   cfg->source_config->master_key_len, &sc);
+            if (err != SYM_OK) return err;
+            std::vector<unsigned char> dekMc;
+            if (!aesGcmUnwrap(sc.kek, sc.wrappedMc.data(), sc.wrappedMc.size(), dekMc) ||
+                dekMc.size() != SYM_DEK_SIZE) {
+                OPENSSL_cleanse(sc.kek, sizeof(sc.kek));
+                return SYM_ERR_KEY_MISMATCH;
+            }
+            sp->pageKey = std::move(dekMc);
+            for (const auto &entry : sc.wrappedRing) {
+                std::vector<unsigned char> raw;
+                if (!aesGcmUnwrap(sc.kek, entry.second.data(), entry.second.size(), raw) ||
+                    raw.size() != SYM_DEK_SIZE) {
+                    wipeByteVector(raw);
+                    OPENSSL_cleanse(sc.kek, sizeof(sc.kek));
+                    return SYM_ERR_KEY_MISMATCH;
+                }
+                sp->symRing.emplace(entry.first, std::move(raw));
+            }
+            OPENSSL_cleanse(sc.kek, sizeof(sc.kek));
+            sp->mode = (SymEncryptMode)sc.mode;
+            sp->pageOn = true;
+            sp->pageKeyMode = 4;
+            return SYM_OK;
+        }
+        if (version == SYM_SIDECAR_VERSION) {
+            if (fileKeyMode > 3) return SYM_ERR_METADATA;
+            if (cfg->source_key_mode >= 0 && cfg->source_key_mode != (int)fileKeyMode) {
+                return SYM_ERR_MODE_MISMATCH;
+            }
+            int keyMode = fileKeyMode;
+            std::vector<unsigned char> masterKey =
+                resolveSymMasterKey(cfg->source_config, keyMode);
+            if (masterKey.empty()) return SYM_ERR_KEY;
+            SymSidecar info;
+            err = readSymSidecar(dbPath.c_str(), cfg->source_config, masterKey, &info);
+            if (err != SYM_OK) {
+                OPENSSL_cleanse(masterKey.data(), masterKey.size());
+                return err;
+            }
+            if (keyMode == 0) {
+                sp->pageKey = masterKey;
+                OPENSSL_cleanse(masterKey.data(), masterKey.size());
+            } else {
+                unsigned char *cipher = nullptr;
+                size_t cipherLen = 0;
+                if (!readEncryptedKeyFromFile(dbPath.c_str(), &cipher, &cipherLen)) {
+                    OPENSSL_cleanse(masterKey.data(), masterKey.size());
+                    return SYM_ERR_KEY;
+                }
+                std::string privatePem;
+                if (keyMode == 1) {
+                    std::string dir = (cfg->source_config && cfg->source_config->storage_dir)
+                                          ? cfg->source_config->storage_dir : "rsa_keys";
+                    privatePem = readFile((dir + "/private.pem").c_str());
+                } else if (keyMode == 2) {
+                    privatePem = loadBuiltinPrivateKey();
+                } else {
+                    if (cfg->source_config && cfg->source_config->private_key_pem) {
+                        privatePem = cfg->source_config->private_key_pem;
+                    } else if (cfg->source_config && cfg->source_config->master_key) {
+                        privatePem = cfg->source_config->master_key;
+                    }
+                }
+                unsigned char *plain = nullptr;
+                size_t plainLen = 0;
+                bool ok = !privatePem.empty() &&
+                          rsaDecrypt(cipher, cipherLen, privatePem.c_str(), &plain, &plainLen);
+                free(cipher);
+                OPENSSL_cleanse(masterKey.data(), masterKey.size());
+                if (!ok || !plain || plainLen == 0) {
+                    if (plain) { OPENSSL_cleanse(plain, plainLen); free(plain); }
+                    return SYM_ERR_KEY;
+                }
+                sp->pageKey.assign(plain, plain + plainLen);
+                OPENSSL_cleanse(plain, plainLen);
+                free(plain);
+            }
+            sp->mode = (SymEncryptMode)info.mode;
+            sp->pageOn = true;
+            sp->pageKeyMode = keyMode;
+            return SYM_OK;
+        }
+        return SYM_ERR_VERSION_TOO_NEW;
+    }
+
+    if (isPlainSqliteFile(dbPath.c_str())) {
+        sp->mode = SYM_MODE_NONE;
+        sp->pageOn = false;
+        sp->pageKeyMode = SYM_KEY_MODE_NONE;
+        sp->sidecarVersion = 0;
+        return SYM_OK;
+    }
+    // 旧库无 .sym（legacy 整库加密）
+    int km = cfg->source_key_mode;
+    if (km < 0) {
+        if (cfg->source_config && cfg->source_config->master_key &&
+            cfg->source_config->master_key_len > 0) {
+            km = 0;
+        } else {
+            km = 1;
+        }
+    }
+    if (km < 0 || km > 3) return SYM_ERR_KEY;
+    if (km == 0) {
+        if (!cfg->source_config || !cfg->source_config->master_key ||
+            cfg->source_config->master_key_len <= 0) {
+            return SYM_ERR_KEY;
+        }
+        sp->pageKey.assign((const unsigned char *)cfg->source_config->master_key,
+                           (const unsigned char *)cfg->source_config->master_key +
+                               cfg->source_config->master_key_len);
+    } else {
+        SymphonyDB tmp;
+        tmp.filePath = dbPath;
+        tmp.keyMode = km;
+        if (km == 1) {
+            tmp.storageDir = (cfg->source_config && cfg->source_config->storage_dir)
+                                 ? cfg->source_config->storage_dir : "rsa_keys";
+        } else if (km == 3) {
+            if (cfg->source_config && cfg->source_config->private_key_pem) {
+                tmp.externalPrivateKeyPEM = cfg->source_config->private_key_pem;
+            }
+        }
+        if (!resolveDataKeyBytes(&tmp, &sp->pageKey)) return SYM_ERR_KEY;
+    }
+    sp->mode = SYM_MODE_WHOLE_DB;
+    sp->pageOn = true;
+    sp->pageKeyMode = km;
+    sp->sidecarVersion = 0;
+    return SYM_OK;
+}
+
+static sqlite3 *openMigrationSourceRaw(const SymMigrationConfig *cfg,
+                                       const MigrationSourceProfile &sp,
+                                       SymphonyError *outErr) {
+    if (outErr) *outErr = SYM_OK;
+    sqlite3 *h = nullptr;
+    int rc = sqlite3_open_v2(cfg->db_path, &h, SQLITE_OPEN_READWRITE, nullptr);
+    if (rc != SQLITE_OK) {
+        if (h) sqlite3_close(h);
+        if (outErr) *outErr = SYM_ERR_OPEN;
+        return nullptr;
+    }
+    sqlite3_busy_timeout(h, 0);
+    if (sp.pageOn) {
+        if (sp.pageKey.empty()) {
+            sqlite3_close(h);
+            if (outErr) *outErr = SYM_ERR_KEY;
+            return nullptr;
+        }
+        if (sqlite3_key(h, sp.pageKey.data(), (int)sp.pageKey.size()) != SQLITE_OK) {
+            sqlite3_close(h);
+            if (outErr) *outErr = SYM_ERR_KEY;
+            return nullptr;
+        }
+    }
+    char *errMsg = nullptr;
+    rc = sqlite3_exec(h, "SELECT count(*) FROM sqlite_master", nullptr, nullptr, &errMsg);
+    if (errMsg) sqlite3_free(errMsg);
+    if (rc != SQLITE_OK) {
+        sqlite3_close(h);
+        if (outErr) *outErr = sp.pageOn ? SYM_ERR_KEY_MISMATCH : SYM_ERR_OPEN;
+        return nullptr;
+    }
+    // 离线独占：显式独占锁并保持到源句柄关闭（替换前必须释放）
+    sqlite3_exec(h, "PRAGMA locking_mode=EXCLUSIVE", nullptr, nullptr, nullptr);
+    errMsg = nullptr;
+    rc = sqlite3_exec(h, "BEGIN EXCLUSIVE", nullptr, nullptr, &errMsg);
+    if (errMsg) sqlite3_free(errMsg);
+    if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) {
+        sqlite3_close(h);
+        if (outErr) *outErr = SYM_ERR_BUSY;
+        return nullptr;
+    }
+    if (rc != SQLITE_OK) {
+        sqlite3_close(h);
+        if (outErr) *outErr = SYM_ERR_BUSY;
+        return nullptr;
+    }
+    sqlite3_exec(h, "PRAGMA query_only=ON", nullptr, nullptr, nullptr);
+    return h;
+}
+
+static SymphonyError createColContexts(const std::map<std::string, MigColSpec> &specs,
+                                       std::map<std::string, SymColCrypto *> &outCtx) {
+    outCtx.clear();
+    for (const auto &kv : specs) {
+        SymColCryptoConfig c = makeColCryptoConfig(kv.second);
+        SymColCrypto *ctx = sym_col_create_with_config(&c);
+        if (!ctx) {
+            for (auto &ckv : outCtx) sym_col_destroy(ckv.second);
+            outCtx.clear();
+            return SYM_ERR_ENCRYPT;
+        }
+        outCtx[kv.first] = ctx;
+    }
+    return SYM_OK;
+}
+
+static void destroyColContexts(std::map<std::string, SymColCrypto *> &ctxs) {
+    for (auto &kv : ctxs) {
+        if (kv.second) sym_col_destroy(kv.second);
+    }
+    ctxs.clear();
+}
+
+static SymphonyError resolveSourceColumnSpecs(sqlite3 *srcHandle,
+                                              const SymMigrationConfig *cfg,
+                                              MigrationSourceProfile &sp,
+                                              std::map<std::string, MigColSpec> &specs) {
+    specs.clear();
+    if (cfg->source_columns && cfg->source_column_count > 0) {
+        SymphonyError err = expandColumnConfigs(srcHandle, cfg->source_columns,
+                                                cfg->source_column_count, specs);
+        if (err != SYM_OK) return err;
+        for (auto &kv : specs) {
+            MigColSpec &spec = kv.second;
+            if (spec.key_mode == 0 && spec.key_bytes.empty()) {
+                if (sp.sidecarVersion == 3 && sp.hasRootKey) {
+                    spec.key_bytes = sp.rootKey;
+                    spec.auto_key = true;
+                } else if (sp.pageOn && sp.pageKeyMode == 4 && !sp.symRing.empty()) {
+                    auto it = sp.symRing.find(spec.key_version);
+                    if (it == sp.symRing.end()) return SYM_ERR_KEY;
+                    spec.key_bytes = it->second;
+                    spec.auto_key = true;
+                } else {
+                    return SYM_ERR_KEY;
+                }
+            }
+        }
+        return SYM_OK;
+    }
+    if (sp.sidecarVersion == 3) {
+        if (sp.v3Policies.empty()) return SYM_OK;
+        if (!sp.hasRootKey) return SYM_ERR_KEY;
+        for (const auto &p : sp.v3Policies) {
+            if (p.key_mode != 0) return SYM_ERR_KEY;
+            SymphonyError err = validateSupportedColumn(srcHandle, p.table, p.column);
+            if (err != SYM_OK) return err;
+            MigColSpec spec;
+            spec.table = p.table;
+            spec.column = p.column;
+            spec.key_mode = 0;
+            spec.key_version = p.key_version;
+            spec.algo_mode = p.algo_mode;
+            spec.encode_type = p.encode_type;
+            spec.key_bytes = sp.rootKey;
+            spec.auto_key = true;
+            std::string id = migColId(spec.table, spec.column);
+            if (specs.find(id) != specs.end()) return SYM_ERR_UNSUPPORTED;
+            specs.emplace(id, std::move(spec));
+        }
+        return SYM_OK;
+    }
+    // v1/v2 sidecar 或 legacy：检查 _sym_enc_meta 是否有列策略
+    sqlite3_stmt *stmt = nullptr;
+    bool hasExt = false;
+    if (sqlite3_prepare_v2(srcHandle, "PRAGMA table_info(_sym_enc_meta)", -1, &stmt, nullptr) == SQLITE_OK) {
+        bool hasTable = false;
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char *nm = sqlite3_column_text(stmt, 1);
+            if (!nm) continue;
+            if (strcmp((const char *)nm, "algo_mode") == 0) hasExt = true;
+            hasTable = true;
+        }
+        sqlite3_finalize(stmt);
+        if (!hasTable) return SYM_OK;
+    } else {
+        return SYM_OK;
+    }
+    std::string sql = hasExt
+        ? "SELECT table_name,column_name,key_version,key_mode,algo_mode,encode_type "
+          "FROM _sym_enc_meta WHERE column_name IS NOT NULL"
+        : "SELECT table_name,column_name,key_version,key_mode,0,0 "
+          "FROM _sym_enc_meta WHERE column_name IS NOT NULL";
+    stmt = nullptr;
+    if (sqlite3_prepare_v2(srcHandle, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+        return SYM_ERR_METADATA;
+    }
+    bool any = false;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        any = true;
+        const unsigned char *tn = sqlite3_column_text(stmt, 0);
+        const unsigned char *cn = sqlite3_column_text(stmt, 1);
+        if (!tn || !cn) { sqlite3_finalize(stmt); return SYM_ERR_METADATA; }
+        int keyVer = sqlite3_column_int(stmt, 2);
+        int km = sqlite3_column_int(stmt, 3);
+        int algo = sqlite3_column_int(stmt, 4);
+        int enc = sqlite3_column_int(stmt, 5);
+        if (keyVer <= 0) keyVer = 1;
+        if (km != 0 || !sp.pageOn || sp.pageKeyMode != 4 || sp.symRing.empty()) {
+            sqlite3_finalize(stmt);
+            return SYM_ERR_KEY;
+        }
+        auto it = sp.symRing.find(keyVer);
+        if (it == sp.symRing.end()) {
+            sqlite3_finalize(stmt);
+            return SYM_ERR_KEY;
+        }
+        MigColSpec spec;
+        spec.table = (const char *)tn;
+        spec.column = (const char *)cn;
+        spec.key_mode = 0;
+        spec.key_version = keyVer;
+        spec.algo_mode = (algo >= 0 && algo <= 3) ? algo : 0;
+        spec.encode_type = (enc >= 0 && enc <= 1) ? enc : 0;
+        spec.key_bytes = it->second;
+        spec.auto_key = true;
+        SymphonyError verr = validateSupportedColumn(srcHandle, spec.table, spec.column);
+        if (verr != SYM_OK) { sqlite3_finalize(stmt); return verr; }
+        std::string id = migColId(spec.table, spec.column);
+        if (specs.find(id) != specs.end()) { sqlite3_finalize(stmt); return SYM_ERR_UNSUPPORTED; }
+        specs.emplace(id, std::move(spec));
+    }
+    sqlite3_finalize(stmt);
+    (void)any;
+    return SYM_OK;
+}
+
+struct MigObject {
+    std::string type;
+    std::string name;
+    std::string table;
+    std::string sql;
+};
+
+static SymphonyError listMigrationObjects(sqlite3 *handle, std::vector<MigObject> &out) {
+    out.clear();
+    const char *sql =
+        "SELECT type,name,tbl_name,sql FROM sqlite_master "
+        "WHERE sql IS NOT NULL AND substr(name,1,5) <> '_sym_' "
+        "AND substr(tbl_name,1,5) <> '_sym_' "
+        "AND substr(name,1,7) <> 'sqlite_' "
+        "ORDER BY CASE type WHEN 'table' THEN 1 WHEN 'index' THEN 2 "
+        "WHEN 'view' THEN 3 WHEN 'trigger' THEN 4 ELSE 5 END, name";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(handle, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return SYM_ERR_METADATA;
+    }
+    std::string upper;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        MigObject o;
+        const unsigned char *a = sqlite3_column_text(stmt, 0);
+        const unsigned char *b = sqlite3_column_text(stmt, 1);
+        const unsigned char *c = sqlite3_column_text(stmt, 2);
+        const unsigned char *d = sqlite3_column_text(stmt, 3);
+        o.type = a ? (const char *)a : "";
+        o.name = b ? (const char *)b : "";
+        o.table = c ? (const char *)c : "";
+        o.sql = d ? (const char *)d : "";
+        if (o.type == "table") {
+            upper.clear();
+            for (size_t i = 0; i < o.sql.size() && i < 64; i++) {
+                upper += (char)std::toupper((unsigned char)o.sql[i]);
+            }
+            if (upper.find("CREATE VIRTUAL TABLE") != std::string::npos) {
+                sqlite3_finalize(stmt);
+                return SYM_ERR_UNSUPPORTED;
+            }
+        }
+        out.push_back(std::move(o));
+    }
+    sqlite3_finalize(stmt);
+    return SYM_OK;
+}
+
+struct MigValue {
+    int type = SQLITE_NULL;
+    int64_t i = 0;
+    double d = 0.0;
+    std::string text;
+    std::vector<unsigned char> blob;
+};
+
+static void appendU32(std::string &out, uint32_t v) {
+    unsigned char b[4];
+    putU32LE(b, v);
+    out.append((const char *)b, 4);
+}
+
+static void appendCanonicalValue(std::string &row, const MigValue &v) {
+    unsigned char tag = (unsigned char)(v.type + 1);
+    row.push_back((char)tag);
+    if (v.type == SQLITE_INTEGER) {
+        unsigned char b[8];
+        for (int i = 0; i < 8; i++) {
+            unsigned int shift = (unsigned int) i * 8u;
+            b[i] = (unsigned char)((uint64_t)v.i >> shift);
+        }
+        row.append((const char *)b, 8);
+    } else if (v.type == SQLITE_FLOAT) {
+        unsigned char b[8];
+        memcpy(b, &v.d, 8);
+        row.append((const char *)b, 8);
+    } else if (v.type == SQLITE_TEXT) {
+        if (v.text.size() > 0x7FFFFFFFu) return;
+        appendU32(row, (uint32_t)v.text.size());
+        row.append(v.text);
+    } else if (v.type == SQLITE_BLOB) {
+        if (v.blob.size() > 0x7FFFFFFFu) return;
+        appendU32(row, (uint32_t)v.blob.size());
+        row.append((const char *)v.blob.data(), v.blob.size());
+    }
+}
+
+static SymphonyError readMigValue(sqlite3_stmt *stmt, int col, bool encrypted,
+                                  SymColCrypto *ctx, MigValue &v) {
+    v = MigValue();
+    int type = sqlite3_column_type(stmt, col);
+    if (type == SQLITE_NULL) {
+        v.type = SQLITE_NULL;
+        return SYM_OK;
+    }
+    if (!encrypted) {
+        v.type = type;
+        if (type == SQLITE_INTEGER) {
+            v.i = sqlite3_column_int64(stmt, col);
+        } else if (type == SQLITE_FLOAT) {
+            v.d = sqlite3_column_double(stmt, col);
+        } else if (type == SQLITE_TEXT) {
+            const unsigned char *p = sqlite3_column_text(stmt, col);
+            int len = sqlite3_column_bytes(stmt, col);
+            if (p && len > 0) v.text.assign((const char *)p, (size_t)len);
+        } else if (type == SQLITE_BLOB) {
+            const void *p = sqlite3_column_blob(stmt, col);
+            int len = sqlite3_column_bytes(stmt, col);
+            if (p && len > 0) {
+                v.blob.assign((const unsigned char *)p, (const unsigned char *)p + len);
+            }
+        }
+        return SYM_OK;
+    }
+    if (type != SQLITE_TEXT) return SYM_ERR_UNSUPPORTED;
+    if (!ctx) return SYM_ERR_INTERNAL;
+    const unsigned char *p = sqlite3_column_text(stmt, col);
+    if (!p) return SYM_ERR_MIGRATION;
+    char *plain = sym_col_decrypt(ctx, (const char *)p);
+    if (!plain) return SYM_ERR_MIGRATION;
+    v.type = SQLITE_TEXT;
+    v.text = plain;
+    sym_free_string(plain);
+    return SYM_OK;
+}
+
+struct MigDigest {
+    unsigned char hash[32] = {0};
+    int64_t rows = 0;
+};
+
+static SymphonyError computeTableDigest(sqlite3 *handle, const std::string &table,
+                                        const std::vector<MigTableCol> &cols,
+                                        const std::map<std::string, MigColSpec> &specs,
+                                        const std::map<std::string, SymColCrypto *> &ctxs,
+                                        MigDigest *out) {
+    if (!handle || !out || cols.empty()) return SYM_ERR_INTERNAL;
+    memset(out->hash, 0, sizeof(out->hash));
+    out->rows = 0;
+    std::string selectSql = "SELECT ";
+    for (size_t i = 0; i < cols.size(); i++) {
+        if (i) selectSql += ",";
+        selectSql += quoteIdent(cols[i].name);
+    }
+    selectSql += " FROM " + quoteIdent(table);
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(handle, selectSql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+        return SYM_ERR_MIGRATION;
+    }
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        std::string row;
+        for (size_t i = 0; i < cols.size(); i++) {
+            std::string id = migColId(table, cols[i].name);
+            auto sit = specs.find(id);
+            bool encrypted = (sit != specs.end());
+            SymColCrypto *ctx = nullptr;
+            if (encrypted) {
+                auto cit = ctxs.find(id);
+                if (cit == ctxs.end() || !cit->second) {
+                    sqlite3_finalize(stmt);
+                    return SYM_ERR_INTERNAL;
+                }
+                ctx = cit->second;
+            }
+            MigValue val;
+            SymphonyError err = readMigValue(stmt, (int)i, encrypted, ctx, val);
+            if (err != SYM_OK) {
+                sqlite3_finalize(stmt);
+                return err;
+            }
+            appendCanonicalValue(row, val);
+        }
+        unsigned char digest[32] = {0};
+        unsigned int len = 0;
+        if (EVP_Digest(row.data(), row.size(), digest, &len, EVP_sha256(), nullptr) != 1 ||
+            len != 32) {
+            sqlite3_finalize(stmt);
+            return SYM_ERR_MIGRATION;
+        }
+        for (int i = 0; i < 32; i++) out->hash[i] ^= digest[i];
+        out->rows++;
+    }
+    sqlite3_finalize(stmt);
+    return SYM_OK;
+}
+
+static SymphonyError resolveTargetColumnSpecs(sqlite3 *srcHandle,
+                                              const SymMigrationConfig *cfg,
+                                              const std::map<std::string, MigColSpec> &sourceSpecs,
+                                              bool pageOn, int targetKeyMode,
+                                              SymphonyDB *targetDb, bool preserveUsed,
+                                              std::map<std::string, MigColSpec> &targetSpecs) {
+    targetSpecs.clear();
+    bool explicitCols = cfg->target_columns && cfg->target_column_count > 0;
+    if (cfg->target_mode == SYM_MODE_NONE) {
+        if (explicitCols) return SYM_ERR_MODE_MISMATCH;
+        return SYM_OK;
+    }
+    if (!explicitCols) {
+        if (preserveUsed) {
+            targetSpecs = sourceSpecs;
+        } else {
+            if (cfg->target_mode == SYM_MODE_COLUMN || cfg->target_mode == SYM_MODE_TABLE ||
+                cfg->target_mode == SYM_MODE_HYBRID) {
+                return SYM_ERR_MODE_MISMATCH;
+            }
+            return SYM_OK;
+        }
+    } else {
+        SymphonyError err = expandColumnConfigs(srcHandle, cfg->target_columns,
+                                                cfg->target_column_count, targetSpecs);
+        if (err != SYM_OK) return err;
+    }
+
+    bool passwordGiven = cfg->target_column_password && cfg->target_column_password_len > 0;
+    std::vector<unsigned char> generatedRoot;
+    bool haveGenerated = false;
+    for (auto &kv : targetSpecs) {
+        MigColSpec &s = kv.second;
+        bool needAuto = (s.key_mode == 0 && s.key_bytes.empty());
+        if (pageOn && targetKeyMode == 4 && (needAuto || (preserveUsed && s.auto_key))) {
+            if (!targetDb || targetDb->symDek.size() != SYM_DEK_SIZE) {
+                wipeByteVector(generatedRoot);
+                return SYM_ERR_KEY;
+            }
+            s.key_bytes.assign(targetDb->symDek.begin(), targetDb->symDek.end());
+            s.key_version = targetDb->symKeyVersion > 0 ? targetDb->symKeyVersion : 1;
+            s.auto_key = true;
+        } else if (needAuto) {
+            if (!pageOn && passwordGiven) {
+                if (!haveGenerated) {
+                    generatedRoot.resize(SYM_DEK_SIZE);
+                    if (RAND_bytes(generatedRoot.data(), (int)generatedRoot.size()) != 1) {
+                        wipeByteVector(generatedRoot);
+                        return SYM_ERR_KEY;
+                    }
+                    haveGenerated = true;
+                }
+                s.key_bytes = generatedRoot;
+                s.key_version = 1;
+                s.auto_key = true;
+            } else {
+                wipeByteVector(generatedRoot);
+                return SYM_ERR_KEY;
+            }
+        } else if (!pageOn && s.auto_key && s.key_mode == 0) {
+            if (!passwordGiven) {
+                wipeByteVector(generatedRoot);
+                return SYM_ERR_KEY;
+            }
+            if (!haveGenerated) {
+                generatedRoot.resize(SYM_DEK_SIZE);
+                if (RAND_bytes(generatedRoot.data(), (int)generatedRoot.size()) != 1) {
+                    wipeByteVector(generatedRoot);
+                    return SYM_ERR_KEY;
+                }
+                haveGenerated = true;
+            }
+            s.key_bytes = generatedRoot;
+            s.key_version = 1;
+            s.auto_key = true;
+        }
+    }
+    wipeByteVector(generatedRoot);
+    return SYM_OK;
+}
+
+static SymphonyError selectEnvelopeRootKey(const std::map<std::string, MigColSpec> &specs,
+                                           std::vector<unsigned char> &root) {
+    root.clear();
+    bool have = false;
+    for (const auto &kv : specs) {
+        const MigColSpec &s = kv.second;
+        if (s.key_mode != 0) continue;
+        if (s.key_bytes.size() != SYM_DEK_SIZE) return SYM_ERR_KEY;
+        if (!have) {
+            root = s.key_bytes;
+            have = true;
+        } else if (memcmp(root.data(), s.key_bytes.data(), SYM_DEK_SIZE) != 0) {
+            wipeByteVector(root);
+            return SYM_ERR_UNSUPPORTED;
+        }
+    }
+    return SYM_OK;
+}
+
+template <typename F>
+struct MigScopeExit {
+    F fn;
+    explicit MigScopeExit(F f) : fn(f) {}
+    ~MigScopeExit() { fn(); }
+};
+
+struct SqliteCloser {
+    void operator()(sqlite3 *h) const {
+        if (h) sqlite3_close(h);
+    }
+};
+
+struct SymphonyDbCloser {
+    void operator()(SymphonyDB *db) const {
+        if (db) sym_db_close(db);
+    }
+};
+
+struct CustomSchemaGuard {
+    std::string saved;
+    CustomSchemaGuard() : saved(g_customSchema) { g_customSchema.clear(); }
+    ~CustomSchemaGuard() { g_customSchema = saved; }
+};
+
+static bool execMigSql(sqlite3 *handle, const std::string &sql) {
+    char *errMsg = nullptr;
+    int rc = sqlite3_exec(handle, sql.c_str(), nullptr, nullptr, &errMsg);
+    if (errMsg) sqlite3_free(errMsg);
+    return rc == SQLITE_OK;
+}
+
+static SymphonyError createMigrationTargetDb(const SymMigrationConfig *cfg,
+                                             const std::string &tempPath,
+                                             SymEncryptMode effectiveMode,
+                                             SymphonyDB **outDb) {
+    if (!cfg || !outDb) return SYM_ERR_INTERNAL;
+    *outDb = nullptr;
+    bool pageOn = (effectiveMode == SYM_MODE_WHOLE_DB ||
+                   effectiveMode == SYM_MODE_HYBRID);
+    if (!pageOn) {
+        SymphonyError err = sym_db_create_unencrypted(tempPath.c_str(), outDb);
+        if (err != SYM_OK) return err;
+        (*outDb)->encryptMode = effectiveMode;
+        return SYM_OK;
+    }
+    if (!cfg->target_config) return SYM_ERR_KEY;
+    if (cfg->target_key_mode < 0 || cfg->target_key_mode > 4) return SYM_ERR_KEY;
+    SymEncryptConfig tcfg = *cfg->target_config;
+    tcfg.mode = effectiveMode;
+    std::string symPath = tempPath + ".sym";
+    tcfg.sym_path = symPath.c_str();
+    SymphonyError err = sym_db_create_with_config(tempPath.c_str(), &tcfg,
+                                                  cfg->target_key_mode, outDb);
+    if (err != SYM_OK) return err;
+    if (!*outDb) return SYM_ERR_MIGRATION;
+    (*outDb)->encryptMode = effectiveMode;
+    return SYM_OK;
+}
+
+static SymphonyError copyMigrationTables(sqlite3 *src, sqlite3 *dst,
+                                         std::vector<MigObject> &objs) {
+    SymphonyError err = listMigrationObjects(src, objs);
+    if (err != SYM_OK) return err;
+    if (!execMigSql(dst, "PRAGMA foreign_keys=OFF")) return SYM_ERR_SQL;
+    for (const auto &o : objs) {
+        if (o.type != "table") continue;
+        if (!execMigSql(dst, o.sql)) return SYM_ERR_MIGRATION;
+    }
+    return SYM_OK;
+}
+
+static bool bindRawMigValue(sqlite3_stmt *stmt, int idx, const MigValue &val) {
+    int rc = SQLITE_OK;
+    switch (val.type) {
+        case SQLITE_NULL:
+            rc = sqlite3_bind_null(stmt, idx);
+            break;
+        case SQLITE_INTEGER:
+            rc = sqlite3_bind_int64(stmt, idx, val.i);
+            break;
+        case SQLITE_FLOAT:
+            rc = sqlite3_bind_double(stmt, idx, val.d);
+            break;
+        case SQLITE_TEXT:
+            rc = sqlite3_bind_text(stmt, idx, val.text.empty() ? "" : val.text.c_str(),
+                                   (int)val.text.size(), SQLITE_TRANSIENT);
+            break;
+        case SQLITE_BLOB:
+            if (val.blob.empty()) rc = sqlite3_bind_zeroblob(stmt, idx, 0);
+            else rc = sqlite3_bind_blob(stmt, idx, val.blob.data(),
+                                        (int)val.blob.size(), SQLITE_TRANSIENT);
+            break;
+        default:
+            rc = SQLITE_MISUSE;
+            break;
+    }
+    return rc == SQLITE_OK;
+}
+
+static SymphonyError copySqliteSequenceRows(sqlite3 *src, sqlite3 *dst) {
+    sqlite3_stmt *sel = nullptr;
+    if (sqlite3_prepare_v2(src, "SELECT name,seq FROM sqlite_sequence", -1, &sel, nullptr) != SQLITE_OK) {
+        return SYM_OK;
+    }
+    sqlite3_stmt *ins = nullptr;
+    if (sqlite3_prepare_v2(dst, "INSERT OR REPLACE INTO sqlite_sequence(name,seq) VALUES (?,?)",
+                           -1, &ins, nullptr) != SQLITE_OK) {
+        sqlite3_finalize(sel);
+        return SYM_OK;
+    }
+    while (sqlite3_step(sel) == SQLITE_ROW) {
+        const unsigned char *nm = sqlite3_column_text(sel, 0);
+        sqlite3_bind_text(ins, 1, nm ? (const char *)nm : "", -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(ins, 2, sqlite3_column_int64(sel, 1));
+        int rc = sqlite3_step(ins);
+        sqlite3_reset(ins);
+        sqlite3_clear_bindings(ins);
+        if (rc != SQLITE_DONE) {
+            sqlite3_finalize(sel);
+            sqlite3_finalize(ins);
+            return SYM_ERR_MIGRATION;
+        }
+    }
+    sqlite3_finalize(sel);
+    sqlite3_finalize(ins);
+    return SYM_OK;
+}
+
+static SymphonyError copySchemaVersionRows(sqlite3 *src, sqlite3 *dst) {
+    sqlite3_stmt *sel = nullptr;
+    if (sqlite3_prepare_v2(src, "SELECT version,applied_at FROM _sym_schema_version",
+                           -1, &sel, nullptr) != SQLITE_OK) {
+        return SYM_OK;
+    }
+    sqlite3_exec(dst, "DELETE FROM _sym_schema_version", nullptr, nullptr, nullptr);
+    sqlite3_stmt *ins = nullptr;
+    if (sqlite3_prepare_v2(dst,
+            "INSERT OR REPLACE INTO _sym_schema_version(version,applied_at) VALUES (?,?)",
+            -1, &ins, nullptr) != SQLITE_OK) {
+        sqlite3_finalize(sel);
+        return SYM_OK;
+    }
+    while (sqlite3_step(sel) == SQLITE_ROW) {
+        sqlite3_bind_int(ins, 1, sqlite3_column_int(sel, 0));
+        if (sqlite3_column_type(sel, 1) == SQLITE_NULL) sqlite3_bind_null(ins, 2);
+        else sqlite3_bind_text(ins, 2, (const char *)sqlite3_column_text(sel, 1), -1, SQLITE_TRANSIENT);
+        int rc = sqlite3_step(ins);
+        sqlite3_reset(ins);
+        sqlite3_clear_bindings(ins);
+        if (rc != SQLITE_DONE) {
+            sqlite3_finalize(sel);
+            sqlite3_finalize(ins);
+            return SYM_ERR_MIGRATION;
+        }
+    }
+    sqlite3_finalize(sel);
+    sqlite3_finalize(ins);
+    return SYM_OK;
+}
+
+static SymphonyError copyMigrationData(sqlite3 *src, sqlite3 *dst,
+                                       const std::vector<MigObject> &objs,
+                                       const std::map<std::string, MigColSpec> &srcSpecs,
+                                       const std::map<std::string, SymColCrypto *> &srcCtxs,
+                                       const std::map<std::string, MigColSpec> &dstSpecs,
+                                       const std::map<std::string, SymColCrypto *> &dstCtxs,
+                                       const SymMigrationConfig *cfg) {
+    if (!execMigSql(dst, "BEGIN IMMEDIATE")) return SYM_ERR_SQL;
+    int64_t copiedRows = 0;
+    for (const auto &o : objs) {
+        if (o.type != "table") continue;
+        std::vector<MigTableCol> cols;
+        if (!getTableColumns(src, o.name, cols) || cols.empty()) {
+            execMigSql(dst, "ROLLBACK");
+            return SYM_ERR_UNSUPPORTED;
+        }
+        std::string selectSql = "SELECT ";
+        std::vector<size_t> insertSrcIdx;
+        std::vector<std::string> insertCols;
+        for (size_t i = 0; i < cols.size(); i++) {
+            if (i) selectSql += ",";
+            selectSql += quoteIdent(cols[i].name);
+            if (cols[i].hidden == 0) {
+                insertCols.push_back(cols[i].name);
+                insertSrcIdx.push_back(i);
+            }
+        }
+        selectSql += " FROM " + quoteIdent(o.name);
+        if (insertCols.empty()) continue;
+        std::string insertSql = "INSERT INTO " + quoteIdent(o.name) + " (";
+        for (size_t i = 0; i < insertCols.size(); i++) {
+            if (i) insertSql += ",";
+            insertSql += quoteIdent(insertCols[i]);
+        }
+        insertSql += ") VALUES (";
+        for (size_t i = 0; i < insertCols.size(); i++) {
+            if (i) insertSql += ",";
+            insertSql += "?";
+        }
+        insertSql += ")";
+
+        sqlite3_stmt *sel = nullptr;
+        sqlite3_stmt *ins = nullptr;
+        if (sqlite3_prepare_v2(src, selectSql.c_str(), -1, &sel, nullptr) != SQLITE_OK ||
+            sqlite3_prepare_v2(dst, insertSql.c_str(), -1, &ins, nullptr) != SQLITE_OK) {
+            if (sel) sqlite3_finalize(sel);
+            if (ins) sqlite3_finalize(ins);
+            execMigSql(dst, "ROLLBACK");
+            return SYM_ERR_SQL;
+        }
+        SymphonyError rowErr = SYM_OK;
+        while (sqlite3_step(sel) == SQLITE_ROW) {
+            std::vector<MigValue> vals(cols.size());
+            for (size_t i = 0; i < cols.size(); i++) {
+                std::string id = migColId(o.name, cols[i].name);
+                auto sit = srcSpecs.find(id);
+                bool encrypted = (sit != srcSpecs.end());
+                SymColCrypto *ctx = nullptr;
+                if (encrypted) {
+                    auto cit = srcCtxs.find(id);
+                    if (cit == srcCtxs.end() || !cit->second) {
+                        rowErr = SYM_ERR_INTERNAL;
+                        break;
+                    }
+                    ctx = cit->second;
+                }
+                rowErr = readMigValue(sel, (int)i, encrypted, ctx, vals[i]);
+                if (rowErr != SYM_OK) break;
+            }
+            if (rowErr != SYM_OK) break;
+            sqlite3_reset(ins);
+            sqlite3_clear_bindings(ins);
+            for (size_t j = 0; j < insertCols.size(); j++) {
+                const MigValue &val = vals[insertSrcIdx[j]];
+                std::string tid = migColId(o.name, insertCols[j]);
+                auto dit = dstSpecs.find(tid);
+                if (dit != dstSpecs.end()) {
+                    if (val.type == SQLITE_NULL) {
+                        if (sqlite3_bind_null(ins, (int)j + 1) != SQLITE_OK) { rowErr = SYM_ERR_MIGRATION; break; }
+                    } else {
+                        if (val.type != SQLITE_TEXT || val.text.find('\0') != std::string::npos) {
+                            rowErr = SYM_ERR_UNSUPPORTED;
+                            break;
+                        }
+                        auto cit = dstCtxs.find(tid);
+                        if (cit == dstCtxs.end() || !cit->second) { rowErr = SYM_ERR_INTERNAL; break; }
+                        char *ct = sym_col_encrypt(cit->second, val.text.c_str());
+                        if (!ct) { rowErr = SYM_ERR_ENCRYPT; break; }
+                        int brc = sqlite3_bind_text(ins, (int)j + 1, ct, (int)strlen(ct), SQLITE_TRANSIENT);
+                        sym_free_string(ct);
+                        if (brc != SQLITE_OK) { rowErr = SYM_ERR_MIGRATION; break; }
+                    }
+                } else if (!bindRawMigValue(ins, (int)j + 1, val)) {
+                    rowErr = SYM_ERR_MIGRATION;
+                    break;
+                }
+            }
+            if (rowErr != SYM_OK) break;
+            if (sqlite3_step(ins) != SQLITE_DONE) { rowErr = SYM_ERR_MIGRATION; break; }
+            copiedRows++;
+            if (cfg->progress_callback &&
+                cfg->progress_callback(SYM_MIGRATION_STAGE_DATA, (int)copiedRows, -1,
+                                       cfg->progress_user_data) != 0) {
+                rowErr = SYM_ERR_MIGRATION;
+                break;
+            }
+        }
+        sqlite3_finalize(sel);
+        sqlite3_finalize(ins);
+        if (rowErr != SYM_OK) {
+            execMigSql(dst, "ROLLBACK");
+            return rowErr;
+        }
+    }
+    if (!execMigSql(dst, "COMMIT")) {
+        execMigSql(dst, "ROLLBACK");
+        return SYM_ERR_MIGRATION;
+    }
+    return SYM_OK;
+}
+
+static SymphonyError copyMigrationIndexesViewsTriggers(sqlite3 *dst,
+                                                        const std::vector<MigObject> &objs) {
+    for (const auto &o : objs) {
+        if (o.type == "table") continue;
+        if (!execMigSql(dst, o.sql)) return SYM_ERR_MIGRATION;
+    }
+    return SYM_OK;
+}
+
+static SymphonyError writeTargetEncMeta(SymphonyDB *dst,
+                                        const std::map<std::string, MigColSpec> &specs) {
+    if (!dst || !dst->handle) return SYM_ERR_INTERNAL;
+    if (specs.empty()) return SYM_OK;
+    SymphonyError err = ensureEncMetaTable(dst);
+    if (err != SYM_OK) return err;
+    if (!execMigSql(dst->handle, "DELETE FROM _sym_enc_meta")) return SYM_ERR_METADATA;
+    const char *sql =
+        "INSERT OR REPLACE INTO _sym_enc_meta "
+        "(table_name,column_name,key_version,key_mode,public_pem,algo_mode,encode_type) "
+        "VALUES (?,?,?,?,?,?,?)";
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(dst->handle, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        return SYM_ERR_METADATA;
+    }
+    for (const auto &kv : specs) {
+        const MigColSpec &s = kv.second;
+        sqlite3_reset(stmt);
+        sqlite3_clear_bindings(stmt);
+        sqlite3_bind_text(stmt, 1, s.table.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, s.column.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 3, s.key_version);
+        sqlite3_bind_int(stmt, 4, s.key_mode);
+        if (s.public_pem.empty()) sqlite3_bind_null(stmt, 5);
+        else sqlite3_bind_text(stmt, 5, s.public_pem.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 6, s.algo_mode);
+        sqlite3_bind_int(stmt, 7, s.encode_type);
+        int rc = sqlite3_step(stmt);
+        if (rc != SQLITE_DONE) {
+            sqlite3_finalize(stmt);
+            return SYM_ERR_METADATA;
+        }
+    }
+    sqlite3_finalize(stmt);
+    return SYM_OK;
+}
+
+static SymphonyError writeTargetV3Sidecar(const SymMigrationConfig *cfg,
+                                          const std::string &tempPath,
+                                          SymEncryptMode effectiveMode,
+                                          const std::map<std::string, MigColSpec> &specs) {
+    std::vector<SymV3ColumnPolicy> policies;
+    policies.reserve(specs.size());
+    for (const auto &kv : specs) {
+        const MigColSpec &s = kv.second;
+        SymV3ColumnPolicy p;
+        p.table = s.table;
+        p.column = s.column;
+        p.key_version = s.key_version;
+        p.key_mode = s.key_mode;
+        p.algo_mode = s.algo_mode;
+        p.encode_type = s.encode_type;
+        policies.push_back(std::move(p));
+    }
+    std::vector<unsigned char> root;
+    bool envelope = false;
+    bool passwordGiven = cfg->target_column_password && cfg->target_column_password_len > 0;
+    if (passwordGiven && !specs.empty()) {
+        SymphonyError err = selectEnvelopeRootKey(specs, root);
+        if (err != SYM_OK) return err;
+        if (!root.empty()) envelope = true;
+    }
+    bool ok = writeSymSidecarV3(tempPath + ".sym", effectiveMode, policies,
+                                envelope ? cfg->target_column_password : nullptr,
+                                envelope ? cfg->target_column_password_len : 0,
+                                envelope ? cfg->target_kdf_iterations : 0,
+                                envelope ? root.data() : nullptr);
+    wipeByteVector(root);
+    if (!ok) return SYM_ERR_METADATA;
+    if (envelope) {
+        SymV3Info verify;
+        bool verified = false;
+        SymphonyError err = readSymSidecarV3(tempPath + ".sym",
+                                              cfg->target_column_password,
+                                              cfg->target_column_password_len,
+                                              &verify, &verified);
+        if (err != SYM_OK || !verified || !verify.hasRootKey) return SYM_ERR_METADATA;
+    }
+    return SYM_OK;
+}
+
+static SymphonyError validateMigrationData(sqlite3 *src, sqlite3 *dst,
+                                           const std::vector<MigObject> &objs,
+                                           const std::map<std::string, MigColSpec> &srcSpecs,
+                                           const std::map<std::string, SymColCrypto *> &srcCtxs,
+                                           const std::map<std::string, MigColSpec> &dstSpecs,
+                                           const std::map<std::string, SymColCrypto *> &dstCtxs,
+                                           const SymMigrationConfig *cfg) {
+    // 1. integrity_check / foreign_key_check
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(dst, "PRAGMA integrity_check", -1, &stmt, nullptr) != SQLITE_OK) {
+        return SYM_ERR_MIGRATION;
+    }
+    bool integrityOk = true;
+    bool anyRow = false;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        anyRow = true;
+        const unsigned char *txt = sqlite3_column_text(stmt, 0);
+        if (!txt || strcmp((const char *)txt, "ok") != 0) integrityOk = false;
+    }
+    sqlite3_finalize(stmt);
+    if (!integrityOk || !anyRow) return SYM_ERR_MIGRATION;
+
+    stmt = nullptr;
+    if (sqlite3_prepare_v2(dst, "PRAGMA foreign_key_check", -1, &stmt, nullptr) != SQLITE_OK) {
+        return SYM_ERR_MIGRATION;
+    }
+    bool fkOk = sqlite3_step(stmt) != SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    if (!fkOk) return SYM_ERR_MIGRATION;
+
+    // 2. schema 对象一致性（表/索引/视图/触发器）
+    std::vector<MigObject> srcObjs, dstObjs;
+    if (listMigrationObjects(src, srcObjs) != SYM_OK ||
+        listMigrationObjects(dst, dstObjs) != SYM_OK) {
+        return SYM_ERR_MIGRATION;
+    }
+    (void)objs;
+    if (srcObjs.size() != dstObjs.size()) return SYM_ERR_MIGRATION;
+    for (size_t i = 0; i < srcObjs.size(); i++) {
+        if (srcObjs[i].type != dstObjs[i].type || srcObjs[i].name != dstObjs[i].name ||
+            srcObjs[i].sql != dstObjs[i].sql) {
+            return SYM_ERR_MIGRATION;
+        }
+    }
+
+    // 3. 逐表逻辑摘要校验（源逻辑明文 == 目标按新配置解密后的逻辑明文）
+    int checked = 0;
+    for (const auto &o : srcObjs) {
+        if (o.type != "table") continue;
+        std::vector<MigTableCol> cols;
+        if (!getTableColumns(src, o.name, cols)) return SYM_ERR_MIGRATION;
+        MigDigest srcDigest, dstDigest;
+        SymphonyError err = computeTableDigest(src, o.name, cols, srcSpecs, srcCtxs, &srcDigest);
+        if (err != SYM_OK) return err;
+        err = computeTableDigest(dst, o.name, cols, dstSpecs, dstCtxs, &dstDigest);
+        if (err != SYM_OK) return err;
+        if (srcDigest.rows != dstDigest.rows ||
+            CRYPTO_memcmp(srcDigest.hash, dstDigest.hash, 32) != 0) {
+            return SYM_ERR_MIGRATION;
+        }
+        checked++;
+        if (cfg->progress_callback &&
+            cfg->progress_callback(SYM_MIGRATION_STAGE_VALIDATE, checked,
+                                   (int)srcObjs.size(), cfg->progress_user_data) != 0) {
+            return SYM_ERR_MIGRATION;
+        }
+    }
+    return SYM_OK;
+}
+
+static SymphonyError verifyTargetCanReopen(const SymMigrationConfig *cfg,
+                                           const std::string &tempPath,
+                                           SymEncryptMode effectiveMode) {
+    SymEncryptConfig vcfg = {};
+    if (cfg->target_config) vcfg = *cfg->target_config;
+    vcfg.mode = effectiveMode;
+    std::string symPath = tempPath + ".sym";
+    vcfg.sym_path = symPath.c_str();
+    SymphonyDB *db = nullptr;
+    SymphonyError err = sym_db_open_with_config(tempPath.c_str(), &vcfg, &db);
+    if (err != SYM_OK || !db) {
+        if (db) sym_db_close(db);
+        return (err != SYM_OK) ? err : SYM_ERR_MIGRATION;
+    }
+    sym_db_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)");
+    sym_db_exec(db, "PRAGMA journal_mode=DELETE");
+    sym_db_close(db);
+    return SYM_OK;
+}
+
+static SymphonyError swapMigrationFileGroup(const SymMigrationConfig *cfg,
+                                            const std::string &dbPath,
+                                            SymEncryptMode effectiveMode) {
+    bool orig[6] = {false, false, false, false, false, false};
+    for (int i = 0; i < 6; i++) {
+        orig[i] = fileExists((dbPath + MIGRATE_SUFFIXES[i]).c_str());
+    }
+    std::string journal = migrateJournalPath(dbPath);
+    std::string backupBase = migrateBackupBase(dbPath);
+    std::string tempBase = migrateTempBase(dbPath);
+    cleanupBackupGroup(dbPath);
+    if (!writeMigrationJournal(journal, "prepared", orig)) return SYM_ERR_MIGRATION;
+    for (int i = 0; i < 6; i++) {
+        if (!orig[i]) continue;
+        std::string oldPath = dbPath + MIGRATE_SUFFIXES[i];
+        std::string bakPath = backupBase + MIGRATE_SUFFIXES[i];
+        if (std::rename(oldPath.c_str(), bakPath.c_str()) != 0) {
+            recoverMigrationInternal(dbPath);
+            return SYM_ERR_MIGRATION;
+        }
+    }
+    if (!writeMigrationJournal(journal, "backed_up", orig)) {
+        recoverMigrationInternal(dbPath);
+        return SYM_ERR_MIGRATION;
+    }
+    if (!writeMigrationJournal(journal, "installing", orig)) {
+        recoverMigrationInternal(dbPath);
+        return SYM_ERR_MIGRATION;
+    }
+    for (int i = 0; i < 3; i++) { // main / .key / .sym
+        std::string tmpPath = tempBase + MIGRATE_SUFFIXES[i];
+        std::string dstPath = dbPath + MIGRATE_SUFFIXES[i];
+        if (fileExists(tmpPath.c_str())) {
+            if (std::rename(tmpPath.c_str(), dstPath.c_str()) != 0) {
+                recoverMigrationInternal(dbPath);
+                return SYM_ERR_MIGRATION;
+            }
+        } else if (i == 0 || i == 2) {
+            recoverMigrationInternal(dbPath);
+            return SYM_ERR_MIGRATION;
+        }
+    }
+    if (!writeMigrationJournal(journal, "installed", orig)) {
+        recoverMigrationInternal(dbPath);
+        return SYM_ERR_MIGRATION;
+    }
+    SymEncryptionInfo info;
+    memset(&info, 0, sizeof(info));
+    info.struct_size = (uint32_t)sizeof(info);
+    bool verifyOk = (sym_db_inspect_encryption(dbPath.c_str(), &info) == SYM_OK &&
+                     info.exists &&
+                     info.encrypt_mode == (int)effectiveMode);
+    if (!verifyOk) {
+        recoverMigrationInternal(dbPath);
+        return SYM_ERR_MIGRATION;
+    }
+    removePathIfExists(journal);
+    if ((cfg->options & SYM_MIGRATION_OPTION_KEEP_BACKUP) == 0) {
+        cleanupBackupGroup(dbPath);
+    }
+    cleanupTempGroup(dbPath);
+    return SYM_OK;
+}
+
+static int readPragmaInt(sqlite3 *handle, const char *pragmaName, int fallback) {
+    if (!handle || !pragmaName) return fallback;
+    std::string sql = std::string("PRAGMA ") + pragmaName;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(handle, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+        return fallback;
+    }
+    int value = fallback;
+    if (sqlite3_step(stmt) == SQLITE_ROW) value = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return value;
+}
+
+static bool writePragmaInt(sqlite3 *handle, const char *pragmaName, int value) {
+    if (!handle || !pragmaName) return false;
+    std::string sql = std::string("PRAGMA ") + pragmaName + " = " + std::to_string(value);
+    return execMigSql(handle, sql);
+}
+
+static SymphonyError copyMigrationPragmas(sqlite3 *src, sqlite3 *dst) {
+    int userVersion = readPragmaInt(src, "user_version", 0);
+    int applicationId = readPragmaInt(src, "application_id", 0);
+    if (!writePragmaInt(dst, "user_version", userVersion)) return SYM_ERR_MIGRATION;
+    if (!writePragmaInt(dst, "application_id", applicationId)) return SYM_ERR_MIGRATION;
+    return SYM_OK;
+}
+
+SYMPHONYSQLITE_EXPORT SymphonyError sym_db_migrate_encryption(
+    const SymMigrationConfig *config) {
+    if (!config || !config->db_path || !*config->db_path) return SYM_ERR_INTERNAL;
+    if (config->struct_size != 0 && config->struct_size != sizeof(SymMigrationConfig)) {
+        return SYM_ERR_INTERNAL;
+    }
+    if (config->version != 0 && config->version != SYM_MIGRATION_VERSION) {
+        return SYM_ERR_INTERNAL;
+    }
+    if (config->source_columns == nullptr && config->source_column_count > 0) {
+        return SYM_ERR_INTERNAL;
+    }
+    if (config->target_columns == nullptr && config->target_column_count > 0) {
+        return SYM_ERR_INTERNAL;
+    }
+    if (config->source_column_password_len < 0 || config->target_column_password_len < 0) {
+        return SYM_ERR_INTERNAL;
+    }
+    if (config->source_column_password_len > 0 && !config->source_column_password) {
+        return SYM_ERR_INTERNAL;
+    }
+    if (config->target_column_password_len > 0 && !config->target_column_password) {
+        return SYM_ERR_INTERNAL;
+    }
+    if (config->source_key_mode < -1 || config->source_key_mode > 4) {
+        return SYM_ERR_INTERNAL;
+    }
+    int targetModeInt = (int)config->target_mode;
+    if (targetModeInt < (int)SYM_MODE_WHOLE_DB || targetModeInt > (int)SYM_MODE_NONE) {
+        return SYM_ERR_INTERNAL;
+    }
+    const uint32_t allowedOptions =
+        SYM_MIGRATION_OPTION_KEEP_BACKUP | SYM_MIGRATION_OPTION_DROP_SOURCE_COLUMNS;
+    if ((config->options & ~allowedOptions) != 0) return SYM_ERR_INTERNAL;
+
+    const std::string dbPath = config->db_path;
+    if (!fileExists(dbPath.c_str())) return SYM_ERR_NOT_FOUND;
+    if (hasOpenDbPath(dbPath)) return SYM_ERR_BUSY;
+    if (fileExists(migrateJournalPath(dbPath).c_str())) return SYM_ERR_MIGRATION;
+
+    MigrationLockGuard lockGuard(dbPath);
+    if (!acquireMigrationLock(dbPath)) return SYM_ERR_BUSY;
+    lockGuard.owned = true;
+
+    cleanupTempGroup(dbPath);
+
+    SymMigrationProgressCallback progress = config->progress_callback;
+    void *progressData = config->progress_user_data;
+    if (progress && progress(SYM_MIGRATION_STAGE_PREFLIGHT, 0, 1, progressData) != 0) {
+        return SYM_ERR_MIGRATION;
+    }
+
+    MigrationSourceProfile sourceProfile;
+    SymphonyError err = deriveMigrationSourceProfile(config, &sourceProfile);
+    if (err != SYM_OK) return err;
+    if (config->source_config && config->source_config->mode != 0 &&
+        (int)config->source_config->mode != (int)sourceProfile.mode) {
+        return SYM_ERR_MODE_MISMATCH;
+    }
+
+    const bool targetPageOn =
+        config->target_mode == SYM_MODE_WHOLE_DB || config->target_mode == SYM_MODE_HYBRID;
+    const bool explicitTargetCols =
+        config->target_columns && config->target_column_count > 0;
+    if (config->target_mode == SYM_MODE_NONE && explicitTargetCols) {
+        return SYM_ERR_MODE_MISMATCH;
+    }
+    if (targetPageOn) {
+        if (!config->target_config || config->target_key_mode < 0 ||
+            config->target_key_mode > 4) {
+            return SYM_ERR_KEY;
+        }
+    }
+    const bool dropSourceCols =
+        (config->options & SYM_MIGRATION_OPTION_DROP_SOURCE_COLUMNS) != 0 &&
+        (config->target_mode == SYM_MODE_WHOLE_DB ||
+         config->target_mode == SYM_MODE_HYBRID);
+    const bool preserveSourceCols =
+        !explicitTargetCols && config->target_mode != SYM_MODE_NONE && !dropSourceCols;
+
+    SymphonyError srcErr = SYM_OK;
+    std::unique_ptr<sqlite3, SqliteCloser> srcHandle(
+        openMigrationSourceRaw(config, sourceProfile, &srcErr));
+    if (!srcHandle || srcErr != SYM_OK) return (srcErr != SYM_OK) ? srcErr : SYM_ERR_OPEN;
+
+    std::map<std::string, MigColSpec> sourceSpecs;
+    err = resolveSourceColumnSpecs(srcHandle.get(), config, sourceProfile, sourceSpecs);
+    if (err != SYM_OK) return err;
+    std::map<std::string, SymColCrypto *> sourceCtxs;
+    MigScopeExit sourceCleanup([&]() {
+        destroyColContexts(sourceCtxs);
+        wipeColSpecs(sourceSpecs);
+    });
+    err = createColContexts(sourceSpecs, sourceCtxs);
+    if (err != SYM_OK) return err;
+
+    if (explicitTargetCols) {
+        std::map<std::string, MigColSpec> preflightSpecs;
+        err = expandColumnConfigs(srcHandle.get(), config->target_columns,
+                                  config->target_column_count, preflightSpecs);
+        wipeColSpecs(preflightSpecs);
+        if (err != SYM_OK) return err;
+    }
+
+    bool willHaveTargetCols = explicitTargetCols ||
+                              (preserveSourceCols && !sourceSpecs.empty());
+    if ((config->target_mode == SYM_MODE_COLUMN ||
+         config->target_mode == SYM_MODE_TABLE ||
+         config->target_mode == SYM_MODE_HYBRID) && !willHaveTargetCols) {
+        return SYM_ERR_MODE_MISMATCH;
+    }
+    SymEncryptMode effectiveMode = SYM_MODE_NONE;
+    if (config->target_mode == SYM_MODE_NONE) {
+        effectiveMode = SYM_MODE_NONE;
+    } else if (targetPageOn) {
+        effectiveMode = willHaveTargetCols ? SYM_MODE_HYBRID : SYM_MODE_WHOLE_DB;
+    } else {
+        effectiveMode = config->target_mode;
+    }
+
+    const std::string tempBase = migrateTempBase(dbPath);
+    CustomSchemaGuard schemaGuard;
+    bool swapped = false;
+    MigScopeExit tempCleanup([&]() {
+        if (!swapped) cleanupTempGroup(dbPath);
+    });
+
+    SymphonyDB *targetRaw = nullptr;
+    err = createMigrationTargetDb(config, tempBase, effectiveMode, &targetRaw);
+    if (err != SYM_OK || !targetRaw) {
+        if (targetRaw) sym_db_close(targetRaw);
+        return (err != SYM_OK) ? err : SYM_ERR_MIGRATION;
+    }
+    std::unique_ptr<SymphonyDB, SymphonyDbCloser> targetDb(targetRaw);
+
+    std::map<std::string, MigColSpec> targetSpecs;
+    std::map<std::string, SymColCrypto *> targetCtxs;
+    MigScopeExit targetCleanup([&]() {
+        destroyColContexts(targetCtxs);
+        wipeColSpecs(targetSpecs);
+    });
+
+    err = resolveTargetColumnSpecs(srcHandle.get(), config, sourceSpecs,
+                                   targetPageOn, config->target_key_mode,
+                                   targetDb.get(), preserveSourceCols, targetSpecs);
+    if (err != SYM_OK) return err;
+    if ((config->target_mode == SYM_MODE_COLUMN ||
+         config->target_mode == SYM_MODE_TABLE ||
+         config->target_mode == SYM_MODE_HYBRID) && targetSpecs.empty()) {
+        return SYM_ERR_MODE_MISMATCH;
+    }
+    err = createColContexts(targetSpecs, targetCtxs);
+    if (err != SYM_OK) return err;
+
+    std::vector<MigObject> objects;
+    err = copyMigrationTables(srcHandle.get(), targetDb->handle, objects);
+    if (err != SYM_OK) return err;
+    if (progress && progress(SYM_MIGRATION_STAGE_SCHEMA, 1, 1, progressData) != 0) {
+        return SYM_ERR_MIGRATION;
+    }
+
+    err = copyMigrationData(srcHandle.get(), targetDb->handle, objects,
+                            sourceSpecs, sourceCtxs, targetSpecs, targetCtxs, config);
+    if (err != SYM_OK) return err;
+    err = copySqliteSequenceRows(srcHandle.get(), targetDb->handle);
+    if (err != SYM_OK) return err;
+    err = copySchemaVersionRows(srcHandle.get(), targetDb->handle);
+    if (err != SYM_OK) return err;
+    err = copyMigrationPragmas(srcHandle.get(), targetDb->handle);
+    if (err != SYM_OK) return err;
+    err = copyMigrationIndexesViewsTriggers(targetDb->handle, objects);
+    if (err != SYM_OK) return err;
+
+    if (!targetSpecs.empty()) {
+        err = writeTargetEncMeta(targetDb.get(), targetSpecs);
+        if (err != SYM_OK) return err;
+    }
+    if (!targetPageOn) {
+        err = writeTargetV3Sidecar(config, tempBase, effectiveMode, targetSpecs);
+        if (err != SYM_OK) return err;
+    }
+
+    err = validateMigrationData(srcHandle.get(), targetDb->handle, objects,
+                                sourceSpecs, sourceCtxs, targetSpecs, targetCtxs,
+                                config);
+    if (err != SYM_OK) return err;
+
+    destroyColContexts(targetCtxs);
+    targetDb.reset();
+
+    err = verifyTargetCanReopen(config, tempBase, effectiveMode);
+    if (err != SYM_OK) return err;
+
+    if (progress && progress(SYM_MIGRATION_STAGE_SWAP, 0, 1, progressData) != 0) {
+        return SYM_ERR_MIGRATION;
+    }
+
+    // 替换前释放源独占句柄（Windows rename 需要无打开句柄）
+    srcHandle.reset();
+    err = swapMigrationFileGroup(config, dbPath, effectiveMode);
+    if (err != SYM_OK) return err;
+    swapped = true;
     return SYM_OK;
 }

@@ -452,6 +452,7 @@ if(BUILD_TESTS)
 				test_23_encryption_layer
 				test_24_cross_consistency
 				test_25_coverage_edges
+				test_27_encryption_migration
 		)
 		foreach(t ${SINGLE_TEST_NAMES})
 			set(src "test/${t}.cpp")
