@@ -96,7 +96,7 @@ static bool testFastHexEncode() {
     return ok;
 }
 
-int main() {
+int run_test_26_internal_utils(int *passed, int *failed) {
     std::printf("========================================\n");
     std::printf("  SymphonySQLite InternalUtils 单元测试\n");
     std::printf("========================================\n");
@@ -104,5 +104,7 @@ int main() {
     testFastMemcpy();
     testFastHexEncode();
     std::printf("    -> test_26_internal_utils: passed=%d, failed=%d\n", g_passed, g_failed);
+    if (passed) *passed = g_passed;
+    if (failed) *failed = g_failed;
     return g_failed > 0 ? 1 : 0;
 }

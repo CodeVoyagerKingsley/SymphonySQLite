@@ -307,7 +307,7 @@ static void test_legacy_aliases(void) {
     printf("✅ 兼容别名与配置/错误覆盖测试通过\n");
 }
 
-int main(void) {
+int run_test_col_crypto(int *passed, int *failed) {
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("========================================\n");
     printf("  SymphonySQLite Column Crypto 单元测试\n");
@@ -323,9 +323,11 @@ int main(void) {
     test_key_rotate();
     test_key_free();
     test_legacy_aliases();
-    
+
     printf("\n========================================\n");
     printf("  所有单元测试通过！\n");
     printf("========================================\n");
+    if (passed) *passed = 10;
+    if (failed) *failed = 0;
     return 0;
 }

@@ -58,7 +58,7 @@
 - **mmap I/O** — configurable memory-mapped I/O
 - **Database management** — online backup, key rekeying
 - **Pure C ABI** — 94 exported functions (including legacy-name compatibility aliases), callable from any language
-- **33 CTest entries all passing** — 26 standalone functional test executables (including `test_27_encryption_migration`) + internal utils unit test `test_26_internal_utils` + aggregate runner + 10 column-crypto tests + 4 smoke tests (`smoke_*`, supports `ctest -L smoke` quick trunk verification)
+- **33 CTest entries all passing** — split `test_01`~`test_25` / `test_27` sources producing a single `test_main.exe` (32 registered groups: 26 functional + internal utils + column crypto + 4 smoke), with `--only <name>` / `--loop <N>` / `--help`; CTest dispatches the same exe with args, `ctest -L smoke` for quick trunk verification
 
 ### Performance
 
@@ -375,9 +375,9 @@ Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
 
 ## Testing & CI
 
-- **Tests**: 26 standalone functional test executables (`test_01` ~ `test_25`, `test_27_encryption_migration`) + internal utils unit test `test_26_internal_utils` + aggregate runner `SymphonySQLiteTests` + 10 column-crypto tests + 4 smoke tests (`smoke_01_open_close` ~ `smoke_04_transaction_rollback`); `ctest -C Debug -j4` runs 33 entries, all passing (coverage additions: `test_25_coverage_edges` 18 checks + `test_26_internal_utils` 3 checks)
-- **CTest layers**: labels `smoke` (4 entries, timeout 30s) / `col_crypto` (1 entry) / `full` (26 standalone + internal utils + aggregate, timeout 300/60/420s); `ctest -L smoke` for quick trunk verification (standalone `.github/workflows/smoke.yml`, Linux GCC + Windows MinGW64)
-- **Parallel isolation**: each standalone test uses its own output directory via `SYMPHONY_TEST_DIR`, enabling conflict-free `ctest -j4` parallel runs
+- **Tests**: split sources (`test_01`~`test_25`, `test_27_encryption_migration`, `test_col_crypto.c`, `internal/test_26_internal_utils.cpp`, `test_smoke.cpp`) registered by `test_main.cpp` and linked into a **single `test_main.exe`** (32 registered groups); `test_main` runs all by default, `--only <name>` runs one group, `--loop <N>` repeats a group or all, `--help` lists groups; `ctest -C Debug -j4` runs 33 entries, all passing (32 `--only` entries + 1 full `SymphonySQLiteTests`; coverage additions: `test_25_coverage_edges` 18 checks + `test_26_internal_utils` 3 checks)
+- **CTest layers**: labels `smoke` (4 entries, timeout 30s) / `col_crypto` (1 entry) / `full` (26 functional + internal utils + full, timeout 300/60/420s); `ctest -L smoke` for quick trunk verification (standalone `.github/workflows/smoke.yml`; `SYMPHONY_BUILD_FULL_TESTS=OFF` still builds only one `test_main.exe`)
+- **Parallel isolation**: each CTest `--only <name>` entry uses a dedicated `SYMPHONY_TEST_DIR`, spawning multiple processes of the same `test_main.exe` for conflict-free `ctest -j4`
 - **CI** (`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`):
   - Linux / GCC (with ccache), Windows / MinGW64 and Windows / MSVC 2022 builds with parallel tests (`ctest -j4`); all three chains explicitly verify SymphonyCrypto tests run to completion with no `[SKIP]` (CMake stages `SymphonyCrypto.dll` / `libsymphonycrypto.so`, no column-crypto test skip)
   - Linux ASan + UBSan

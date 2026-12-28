@@ -59,7 +59,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - **mmap 内存映射 I/O** — 可配置
 - **数据库管理** — 在线备份、密钥更换
 - **纯 C ABI** — 94 个导出函数（含旧命名兼容别名），任何语言可调用
-- **33 项 CTest 全绿** — 26 组独立功能测试可执行（含 `test_27_encryption_migration`）+ 内部工具单测 `test_26_internal_utils` + 汇总入口 + 10 项列加密测试 + 4 项冒烟测试（`smoke_*`，支持 `ctest -L smoke` 快速主干验证）
+- **33 项 CTest 全绿** — 源码按 `test_01`~`test_25` / `test_27` 拆分，只输出一个 `test_main.exe`（32 个注册组：26 功能 + 内部工具 + 列加密 + 4 冒烟），支持 `--only <组名>` / `--loop <N>` / `--help`；CTest 通过参数调度同一 exe 并行运行，`ctest -L smoke` 快速主干验证
 
 ### 性能
 
@@ -376,9 +376,9 @@ sym_db_create_builtin("mydata.db", &db);
 
 ## 测试与 CI
 
-- **测试**：26 个独立功能测试可执行（`test_01` ~ `test_25`, `test_27_encryption_migration`）+ 内部工具单测 `test_26_internal_utils` + 汇总入口 `SymphonySQLiteTests` + 10 项列加密测试 + 4 项冒烟测试（`smoke_01_open_close` ~ `smoke_04_transaction_rollback`），`ctest -C Debug -j4` 共 33 项全部通过（覆盖率补充 `test_25_coverage_edges` 18 项检查 + `test_26_internal_utils` 3 项检查）
-- **CTest 分层**：标签 `smoke`（4 项，TIMEOUT 30s）/ `col_crypto`（1 项）/ `full`（26 个独立测试 + 内部工具单测 + 汇总，TIMEOUT 300/60/420s）；`ctest -L smoke` 用于快速主干验证（独立 `.github/workflows/smoke.yml`，Linux GCC + Windows MinGW64）
-- **并行隔离**：每个独立测试通过 `SYMPHONY_TEST_DIR` 使用专属输出目录，支持 `ctest -j4` 无冲突并行
+- **测试**：源码拆分为 `test_01`~`test_25`、`test_27_encryption_migration`、`test_col_crypto.c`、`internal/test_26_internal_utils.cpp`、`test_smoke.cpp`，由 `test_main.cpp` 注册并链接为**单一 `test_main.exe`**（32 个注册组）；`test_main` 默认全量，`--only <name>` 跑单体、`--loop <N>` 循环单体/全量、`--help` 列组名；`ctest -C Debug -j4` 共 33 项全部通过（32 个 `--only` 条目 + 1 个全量 `SymphonySQLiteTests`；coverage 补充 `test_25_coverage_edges` 18 项检查 + `test_26_internal_utils` 3 项检查）
+- **CTest 分层**：标签 `smoke`（4 项，TIMEOUT 30s）/ `col_crypto`（1 项）/ `full`（26 功能 + 内部工具 + 全量，TIMEOUT 300/60/420s）；`ctest -L smoke` 用于快速主干验证（独立 `.github/workflows/smoke.yml`，`SYMPHONY_BUILD_FULL_TESTS=OFF` 时仍只构建一个 `test_main.exe`）
+- **并行隔离**：CTest 每条 `--only <name>` 通过 `SYMPHONY_TEST_DIR` 使用专属输出目录，多进程调用同一个 `test_main.exe`，支持 `ctest -j4` 无冲突并行
 - **CI**（`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`）：
   - Linux / GCC（启用 ccache）、Windows / MinGW64 与 Windows / MSVC 2022 构建并行测试（`ctest -j4`）；三平台显式校验 SymphonyCrypto 测试完整执行且无 `[SKIP]`（CMake 自动 staging `SymphonyCrypto.dll` / `libsymphonycrypto.so`，列加密测试不跳过）
   - Linux ASan + UBSan 动态检测

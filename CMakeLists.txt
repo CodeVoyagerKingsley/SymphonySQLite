@@ -303,7 +303,7 @@ option(BUILD_TESTS "Build unit tests" ON)
 if(BUILD_TESTS)
 	enable_testing()
 
-	# 通用测试目标配置（汇总入口、单测试与冒烟可执行共用）
+	# 通用测试目标配置（plans/19：单一 test_main 可执行）
 	function(sym_configure_test_target tgt)
 		target_include_directories(${tgt} PRIVATE
 				${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -329,7 +329,7 @@ if(BUILD_TESTS)
 		set_target_properties(${tgt} PROPERTIES
 				RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 		)
-		# 确保 SymphonyCrypto 运行时与每个测试可执行位于同一目录（尤其 MSVC 多配置）
+		# 确保 SymphonyCrypto 运行时与测试可执行位于同一目录（尤其 MSVC 多配置）
 		if(SYMPHONY_ENABLE_COL_CRYPTO)
 			add_custom_command(TARGET ${tgt} POST_BUILD
 					COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -341,178 +341,135 @@ if(BUILD_TESTS)
 	endfunction()
 
 	# plans/14 P-01：全量测试开关（冒烟专用构建可关闭以缩短 CI 时间）
-	option(SYMPHONY_BUILD_FULL_TESTS "Build full test suite (col_crypto + aggregate + single tests)" ON)
-	if(SYMPHONY_BUILD_FULL_TESTS)
+	option(SYMPHONY_BUILD_FULL_TESTS "Build full test suite in single test_main executable" ON)
+	option(SYMPHONY_BUILD_SMOKE_TESTS "Register smoke S-01~S-04 via test_main --only" ON)
 
-	# 列级加密专用测试 (C 语言编译)
-	add_executable(test_col_crypto test/test_col_crypto.c)
-	target_link_libraries(test_col_crypto PRIVATE ${PROJECT_NAME})
-	target_include_directories(test_col_crypto PRIVATE
-			${CMAKE_CURRENT_SOURCE_DIR}/src
-			${SQLITE3MC_ROOT}
-	)
-	target_compile_options(test_col_crypto PRIVATE -std=c11)
-	if(MSVC)
-		target_compile_options(test_col_crypto PRIVATE ${SYM_MSVC_RUNTIME_OPTS} /UNDEBUG)
-		target_link_libraries(test_col_crypto PRIVATE
-				kernel32.lib ws2_32.lib crypt32.lib advapi32.lib user32.lib gdi32.lib bcrypt.lib
-		)
-	else()
-		target_compile_options(test_col_crypto PRIVATE -UNDEBUG)
-		if(UNIX)
-			target_link_libraries(test_col_crypto PRIVATE pthread dl)
-		elseif(MINGW)
-			target_link_libraries(test_col_crypto PRIVATE pthread bcrypt)
-			# MinGW: 启用自动导入，确保 __imp_ 符号可用
-			target_link_options(test_col_crypto PRIVATE -Wl,--enable-auto-import)
-		endif()
-	endif()
-	set_target_properties(test_col_crypto PROPERTIES
-			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
-	)
-	if(SYMPHONY_ENABLE_COL_CRYPTO)
-		add_custom_command(TARGET test_col_crypto POST_BUILD
-				COMMAND ${CMAKE_COMMAND} -E copy_if_different
-						"${SYMPHONY_CRYPTO_RUNTIME_SOURCE}"
-						"$<TARGET_FILE_DIR:test_col_crypto>/${SYMPHONY_CRYPTO_RUNTIME_NAME}"
-				COMMENT "Staging SymphonyCrypto runtime next to test_col_crypto"
-		)
-	endif()
-	add_test(NAME test_col_crypto COMMAND test_col_crypto)
-	set_tests_properties(test_col_crypto PROPERTIES
-			LABELS "col_crypto"
-			TIMEOUT 60
-	)
-	# plans/17-COVERAGE-80：内部工具单元测试（直接编译 src/InternalUtils.cpp，不新增公共 ABI）
-	add_executable(test_26_internal_utils
-			test/internal/test_26_internal_utils.cpp
-			src/InternalUtils.cpp
-	)
-	target_include_directories(test_26_internal_utils PRIVATE
-			${CMAKE_CURRENT_SOURCE_DIR}/src
-	)
-	if(SYMPHONY_ENABLE_SIMD)
-		target_compile_definitions(test_26_internal_utils PRIVATE SYMPHONY_USE_SIMD)
-		if(MSVC)
-			target_compile_options(test_26_internal_utils PRIVATE /arch:AVX2)
-		else()
-			target_compile_options(test_26_internal_utils PRIVATE -mavx2 -msse4.2)
-		endif()
-	endif()
-	set_target_properties(test_26_internal_utils PROPERTIES
-			RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
-	)
-	add_test(NAME test_26_internal_utils COMMAND test_26_internal_utils)
-	set_tests_properties(test_26_internal_utils PROPERTIES
-			LABELS "full"
-			TIMEOUT 60
-	)
-
-	# 原有测试（拆分版：test_main.cpp 骨架 + test_*.cpp 独立测试文件）
-	file(GLOB TEST_SOURCES "test/test_*.cpp")
-	list(FILTER TEST_SOURCES EXCLUDE REGEX "test/test_(main|single_main)\\.cpp$")
-	if(TEST_SOURCES)
-		add_executable(SymphonySQLiteTests test/test_main.cpp ${TEST_SOURCES})
-		target_link_libraries(SymphonySQLiteTests PRIVATE ${PROJECT_NAME} OpenSSL::Crypto)
-		sym_configure_test_target(SymphonySQLiteTests)
-		add_test(NAME SymphonySQLiteTests COMMAND SymphonySQLiteTests)
-		set_tests_properties(SymphonySQLiteTests PROPERTIES
-				LABELS "full"
-				TIMEOUT 420
-				RESOURCE_LOCK "timing_sensitive"
-		)
-	endif()
-
-	# 06-TEST-SPLIT 阶段 4：每组测试生成独立可执行，供 ctest -jN 并行运行
-	option(SYMPHONY_BUILD_SINGLE_TESTS "Build standalone executables for each test group" ON)
-	if(SYMPHONY_BUILD_SINGLE_TESTS)
-		set(SINGLE_TEST_NAMES
-				test_01_simple_aes
-				test_02_rsa_local
-				test_03_builtin_rsa
-				test_04_async_queue
-				test_05_buffer_pool
-				test_06_simd
-				test_07_mmap
-				test_08_query
-				test_09_write_perf
-				test_10_query_perf
-				test_11_db_mgmt
-				test_12_param_binding
-				test_13_security
-				test_14_query_param
-				test_15_multithread
-				test_16_external_pem
-				test_17_version
-				test_18_async_drain
-				test_19_encrypt_mode
-				test_20_sql_injection
-				test_21_rekey_backup
-				test_22_risk_hardening
-				test_23_encryption_layer
-				test_24_cross_consistency
-				test_25_coverage_edges
-				test_27_encryption_migration
-		)
-		foreach(t ${SINGLE_TEST_NAMES})
-			set(src "test/${t}.cpp")
-			if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${src}")
-				add_executable(${t} test/test_single_main.cpp ${src})
-				target_link_libraries(${t} PRIVATE ${PROJECT_NAME})
-				target_compile_definitions(${t} PRIVATE
-						SYM_SINGLE_TEST_FUNC=run_${t}
-						SYM_SINGLE_TEST_NAME="${t}"
-				)
-				sym_configure_test_target(${t})
-				if(t STREQUAL "test_24_cross_consistency")
-					# X-01 逻辑转储 SHA-256 向量：直接使用 OpenSSL SHA256 作为独立参考实现
-					target_link_libraries(${t} PRIVATE OpenSSL::Crypto)
-				endif()
-				add_test(NAME ${t} COMMAND ${t})
-				# 每个独立测试进程使用专属输出目录，避免 ctest -jN 并行时文件冲突
-				set_tests_properties(${t} PROPERTIES
-						LABELS "full"
-						TIMEOUT 300
-						ENVIRONMENT "SYMPHONY_TEST_DIR=test_output_single/${t}"
-				)
-				if(t STREQUAL "test_09_write_perf" OR t STREQUAL "test_10_query_perf")
-					# 写入/查询压测创建 10000 行同步写入，串行执行避免相互争用导致 CI 超时
-					set_tests_properties(${t} PROPERTIES RESOURCE_LOCK "perf")
-				endif()
-				if(t STREQUAL "test_23_encryption_layer" OR t STREQUAL "test_25_coverage_edges")
-					# test_23 含 WRAP_ONLY <100ms 计时断言；避免与 RSA keygen 等重负载测试并行争用
-					set_tests_properties(${t} PROPERTIES RESOURCE_LOCK "timing_sensitive")
-				endif()
-			endif()
-		endforeach()
-	endif()
-	endif() # SYMPHONY_BUILD_FULL_TESTS
-
-	# plans/14 P-01：冒烟用例集 S-01~S-04（独立可执行 + LABELS smoke + TIMEOUT 30）
-	option(SYMPHONY_BUILD_SMOKE_TESTS "Build smoke test executables (S-01~S-04)" ON)
-	if(SYMPHONY_BUILD_SMOKE_TESTS)
 	set(SMOKE_TEST_NAMES
 			smoke_01_open_close
 			smoke_02_table_create
 			smoke_03_insert_select
 			smoke_04_transaction_rollback
 	)
-	foreach(t ${SMOKE_TEST_NAMES})
-		add_executable(${t} test/test_single_main.cpp test/test_smoke.cpp)
-		target_link_libraries(${t} PRIVATE ${PROJECT_NAME})
-		target_compile_definitions(${t} PRIVATE
-				SYM_SINGLE_TEST_FUNC=run_${t}
-				SYM_SINGLE_TEST_NAME="${t}"
-		)
-		sym_configure_test_target(${t})
-		add_test(NAME ${t} COMMAND ${t})
-		set_tests_properties(${t} PROPERTIES
-				LABELS "smoke"
-				TIMEOUT 30
-				ENVIRONMENT "SYMPHONY_TEST_DIR=test_output_smoke/${t}"
-		)
-	endforeach()
-	endif() # SYMPHONY_BUILD_SMOKE_TESTS
+
+	if(BUILD_TESTS AND (SYMPHONY_BUILD_FULL_TESTS OR SYMPHONY_BUILD_SMOKE_TESTS))
+		if(SYMPHONY_BUILD_FULL_TESTS)
+			file(GLOB TEST_SOURCES "test/test_*.cpp" "test/internal/test_*.cpp")
+			list(FILTER TEST_SOURCES EXCLUDE REGEX "test/test_main\\.cpp$")
+			set(TEST_MAIN_SOURCES
+					test/test_main.cpp
+					${TEST_SOURCES}
+					test/test_col_crypto.c
+					src/InternalUtils.cpp
+			)
+		else()
+			set(TEST_MAIN_SOURCES
+					test/test_main.cpp
+					test/test_smoke.cpp
+					test/test_common.cpp
+			)
+		endif()
+
+		add_executable(test_main ${TEST_MAIN_SOURCES})
+		target_link_libraries(test_main PRIVATE ${PROJECT_NAME} OpenSSL::Crypto)
+		sym_configure_test_target(test_main)
+		set_target_properties(test_main PROPERTIES OUTPUT_NAME test_main)
+
+		# 通过 test_main --only <name> 注册 CTest，保留进程级 SYMPHONY_TEST_DIR 隔离
+		function(sym_add_cli_test name)
+			add_test(NAME ${name} COMMAND test_main --only ${name})
+		endfunction()
+
+		if(SYMPHONY_BUILD_FULL_TESTS)
+			target_compile_definitions(test_main PRIVATE SYMPHONY_FULL_TESTS)
+			# 内部工具单测直接编译 src/InternalUtils.cpp，保持 SIMD 覆盖
+			if(SYMPHONY_ENABLE_SIMD)
+				target_compile_definitions(test_main PRIVATE SYMPHONY_USE_SIMD)
+				if(MSVC)
+					target_compile_options(test_main PRIVATE /arch:AVX2)
+				else()
+					target_compile_options(test_main PRIVATE -mavx2 -msse4.2)
+				endif()
+			endif()
+			# 列级加密 C 测试保持断言开启（Release 下亦不得跳过）
+			set_source_files_properties(test/test_col_crypto.c PROPERTIES
+					COMPILE_OPTIONS "$<$<NOT:$<C_COMPILER_ID:MSVC>>:-std=c11>;$<$<C_COMPILER_ID:MSVC>:/UNDEBUG>;$<$<NOT:$<C_COMPILER_ID:MSVC>>:-UNDEBUG>"
+			)
+
+			set(CLI_TEST_NAMES
+					test_01_simple_aes
+					test_02_rsa_local
+					test_03_builtin_rsa
+					test_04_async_queue
+					test_05_buffer_pool
+					test_06_simd
+					test_07_mmap
+					test_08_query
+					test_09_write_perf
+					test_10_query_perf
+					test_11_db_mgmt
+					test_12_param_binding
+					test_13_security
+					test_14_query_param
+					test_15_multithread
+					test_16_external_pem
+					test_17_version
+					test_18_async_drain
+					test_19_encrypt_mode
+					test_20_sql_injection
+					test_21_rekey_backup
+					test_22_risk_hardening
+					test_23_encryption_layer
+					test_24_cross_consistency
+					test_25_coverage_edges
+					test_27_encryption_migration
+			)
+			foreach(t ${CLI_TEST_NAMES})
+				sym_add_cli_test(${t})
+				set_tests_properties(${t} PROPERTIES
+						LABELS "full"
+						TIMEOUT 300
+						ENVIRONMENT "SYMPHONY_TEST_DIR=test_output_single/${t}"
+				)
+				if(t STREQUAL "test_09_write_perf" OR t STREQUAL "test_10_query_perf")
+					set_tests_properties(${t} PROPERTIES RESOURCE_LOCK "perf")
+				endif()
+				if(t STREQUAL "test_23_encryption_layer" OR t STREQUAL "test_25_coverage_edges")
+					set_tests_properties(${t} PROPERTIES RESOURCE_LOCK "timing_sensitive")
+				endif()
+			endforeach()
+
+			sym_add_cli_test(test_26_internal_utils)
+			set_tests_properties(test_26_internal_utils PROPERTIES
+					LABELS "full"
+					TIMEOUT 60
+					ENVIRONMENT "SYMPHONY_TEST_DIR=test_output_single/test_26_internal_utils"
+			)
+			sym_add_cli_test(test_col_crypto)
+			set_tests_properties(test_col_crypto PROPERTIES
+					LABELS "col_crypto"
+					TIMEOUT 60
+					ENVIRONMENT "SYMPHONY_TEST_DIR=test_output_single/test_col_crypto"
+			)
+
+			add_test(NAME SymphonySQLiteTests COMMAND test_main)
+			set_tests_properties(SymphonySQLiteTests PROPERTIES
+					LABELS "full"
+					TIMEOUT 420
+					RESOURCE_LOCK "timing_sensitive"
+			)
+		endif()
+
+		if(SYMPHONY_BUILD_SMOKE_TESTS)
+			foreach(t ${SMOKE_TEST_NAMES})
+				sym_add_cli_test(${t})
+				set_tests_properties(${t} PROPERTIES
+						LABELS "smoke"
+						TIMEOUT 30
+						ENVIRONMENT "SYMPHONY_TEST_DIR=test_output_smoke/${t}"
+				)
+			endforeach()
+		endif()
+	endif()
 endif()
 
 # ============================================================
