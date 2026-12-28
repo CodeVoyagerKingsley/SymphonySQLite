@@ -291,10 +291,25 @@ jobs:
         if: failure()
         run: |
           if [ -f ctest.log ]; then
-            grep -E "Failed|\[FAIL\]|Timeout|SEGFAULT|Subprocess aborted|passed=.*failed=[1-9]|failed=[1-9]" ctest.log | tail -n 10 | while IFS= read -r line; do
+            grep -E "Failed|\[FAIL\]|Timeout|SEGFAULT|Subprocess aborted|AddressSanitizer|UndefinedBehaviorSanitizer|runtime error|SUMMARY:|passed=.*failed=[1-9]|failed=[1-9]" ctest.log | tail -n 15 | while IFS= read -r line; do
               echo "::error title=Test failure::${line//'%'/'%25'}"
             done
           fi
+          if [ -f build-san/Testing/Temporary/LastTest.log ]; then
+            grep -E "ERROR: AddressSanitizer|runtime error:|SUMMARY:|Test command|Test Failed" build-san/Testing/Temporary/LastTest.log | tail -n 40 | while IFS= read -r line; do
+              echo "::error title=Sanitizer detail::${line//'%'/'%25'}"
+            done
+          fi
+      - name: Upload sanitizer failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitizer-logs-${{ github.sha }}
+          path: |
+            ctest.log
+            build-san/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   coverage:
     name: Linux / Coverage (gcovr)

@@ -1,0 +1,71 @@
+# Third-Party Notices / 第三方许可与鸣谢
+
+本项目主许可证为 **GNU Affero General Public License v3.0（AGPL-3.0）**，全文见 [`LICENSE`](./LICENSE)。本文件单独列出项目分发中涉及的第三方开源组件及其许可要求，**不修改 `LICENSE` 原文**。
+
+> 二进制分发时请一并附带本文件（BSD 2-Clause 对二进制分发有明确保留声明要求）。
+
+## 1. moodycamel ConcurrentQueue（随源码打包）
+
+- 位置：`3rdparty/concurrentqueue/concurrentqueue.h`
+- 用途：AsyncWriteQueue 无锁多生产者多消费者队列
+- 许可：**Simplified BSD License（BSD 2-Clause）**，另注明 dual-licensed under Boost Software License
+- 版权：Copyright (c) 2013-2020, Cameron Desrochers. All rights reserved.
+
+```text
+Simplified BSD license:
+Copyright (c) 2013-2020, Cameron Desrochers.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice, this list of
+conditions and the following disclaimer.
+- Redistributions in binary form must reproduce the above copyright notice, this list of
+conditions and the following disclaimer in the documentation and/or other materials
+provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
+EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## 2. SQLite3 Multiple Ciphers（随源码打包）
+
+- 位置：`3rdparty/sqlite3mc/sqlite3mc_amalgamation.c` / `.h`（及同目录 SQLite 原始 amalgamation）
+- 用途：sqlite3mc 加密版 SQLite 引擎（页级 AES-256-CBC）
+- 许可：**MIT License**（SQLite3 Multiple Ciphers 扩展）；所包含的原始 SQLite 内核为 **Public Domain**
+- 版权：Copyright (c) 2006-2025 Ulrich Telle（SQLite3 Multiple Ciphers）；SQLite 版权声明见 `3rdparty/sqlite3mc/sqlite3.c`
+
+```text
+Name:        sqlite3mc.c
+Purpose:     Amalgamation of the SQLite3 Multiple Ciphers encryption extension for SQLite
+Author:      Ulrich Telle
+Copyright:   (c) 2006-2025 Ulrich Telle
+License:     MIT
+```
+
+MIT 许可全文：<https://opensource.org/licenses/MIT>；原始 SQLite 公共领域声明见 `3rdparty/sqlite3mc/sqlite3.c`。
+
+## 3. OpenSSL（外部依赖，非随仓打包）
+
+- 用途：RSA-4096 OAEP-SHA256、PBKDF2、AES-GCM、随机数与哈希
+- 许可：**Apache License 2.0**（OpenSSL 3.x / 4.x）
+- 许可全文：<https://www.openssl.org/source/license.html>
+- 说明：通过 CMake `find_package(OpenSSL)` 链接系统 OpenSSL；分发二进制时请随附本声明及 OpenSSL 许可文本/链接。
+
+## 4. SymphonyCrypto 运行时（随仓预编译二进制，动态加载）
+
+- 位置：`3rdparty/SymphonyCrypto/windows/SymphonyCrypto.dll`、`3rdparty/SymphonyCrypto/linux/SymphonyCrypto.so`
+- 用途：列级加密 AES-256-GCM + HMAC-SHA256（运行时 `LoadLibrary`/`dlopen` 动态加载，零静态链接）
+- 授权：与本项目同属 Symphony 生态，按 AGPL-3.0 / 商业双授权分发；如单独分发该预编译模块，请随附对应许可文本。若该二进制另有第三方来源或独立许可，需在此补充其版权与许可声明。
+
+---
+
+<sub>主协议：AGPL-3.0（见 `LICENSE`）；第三方声明见本文件。</sub>

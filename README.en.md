@@ -401,7 +401,7 @@ This project is paired with a dedicated specification repository, `SymphonySpec/
 | `02-DECISIONS.md`             | Architecture Decision Records (including ADR-016/017/018/019/020; see also `docs/adr/` ADR-014/015)           |
 | `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-041 (incl. Shell Here Document ban)                                         |
 | `AI_SESSION_BOOTSTRAP.md`     | AI collaboration session rules BS-001 ~ BS-010 (incl. BS-004 rule 9 and BS-008 archiving procedure)            |
-| `plans/`                      | Implementation plans (defect remediation / test split / column crypto / encryption mode / SQL injection hardening / CI construction / quality gates / API naming governance / coverage >=80% governance / unencrypted mode & selective migration, 18 documents) |
+| `plans/`                      | Implementation plans (defect remediation / test split / column crypto / encryption mode / SQL injection hardening / CI construction / quality gates / API naming governance / coverage >=80% governance / unencrypted mode & selective migration / single parameterized test executable, 19 documents) |
 | `log/`                        | Daily development logs (archived by date)                                                             |
 | `docs/archive/`               | Historical archived files                                                                             |
 
@@ -418,7 +418,9 @@ Security audit archive: `SymphonySpec/Audit/SQL 注入审计2026-11-02.md` (the 
 
 ## License
 
-This repository is licensed under [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html).
+This repository is licensed under [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html) (full text in [`LICENSE`](./LICENSE)).
+
+Third-party component notices (BSD 2-Clause / MIT / Public Domain / Apache-2.0, etc.) are listed in [`THIRD-PARTY-NOTICES.md`](./THIRD-PARTY-NOTICES.md); include it when distributing binaries.
 
 For commercial use in closed-source projects, please contact the author for a commercial license.
 

@@ -402,7 +402,7 @@ sym_db_create_builtin("mydata.db", &db);
 | `02-DECISIONS.md`               | 架构决策记录（含 ADR-016/017/018/019/020，另见 `docs/adr/` ADR-014/015） |
 | `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-041（含 Shell Here Document 禁令） |
 | `AI_SESSION_BOOTSTRAP.md`       | AI 协作会话规则 BS-001 ~ BS-010（含 BS-004 第 9 条与 BS-008 归档流程） |
-| `plans/`                        | 实施计划（缺陷治理 / 测试拆分 / 列级加密 / 加密模式 / SQL 注入加固 / CI 建设 / 质量门禁 / API 命名治理 / 覆盖率 ≥80% 治理 / 无加密与选择性加密迁移等 18 份） |
+| `plans/`                        | 实施计划（缺陷治理 / 测试拆分 / 列级加密 / 加密模式 / SQL 注入加固 / CI 建设 / 质量门禁 / API 命名治理 / 覆盖率 ≥80% 治理 / 无加密与选择性加密迁移 / 单一参数化测试可执行等 19 份） |
 | `log/`                          | 每日开发流水账（按日期归档）                               |
 | `docs/archive/`                 | 历史归档文件                                               |
 
@@ -419,7 +419,9 @@ sym_db_create_builtin("mydata.db", &db);
 
 ## 许可证
 
-本仓库使用 [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html) 开源许可证。
+本仓库使用 [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html) 开源许可证（全文见 [`LICENSE`](./LICENSE)）。
+
+第三方组件（BSD 2-Clause / MIT / Public Domain / Apache-2.0 等）的版权与许可声明见 [`THIRD-PARTY-NOTICES.md`](./THIRD-PARTY-NOTICES.md)；二进制分发时请一并附带。
 
 如需在闭源商业项目中使用，请联系作者获取商业授权。
 

@@ -1152,7 +1152,8 @@ int run_test_27_encryption_migration(int *passed, int *failed) {
         SymMigrationConfig badVer = baseMig27(db);
         badVer.version = 99;
         ok = ok && sym_db_migrate_encryption(&badVer) == SYM_ERR_INTERNAL;
-        SymMigrationConfig badPath = baseMig27(db + "_missing");
+        std::string missingDb = db + "_missing";
+        SymMigrationConfig badPath = baseMig27(missingDb);
         ok = ok && sym_db_migrate_encryption(&badPath) == SYM_ERR_NOT_FOUND;
         SymMigrationConfig badMode = baseMig27(db);
         badMode.target_mode = (SymEncryptMode) 99;
