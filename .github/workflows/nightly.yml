@@ -68,9 +68,9 @@ jobs:
           MULL_CONFIG: ${{ github.workspace }}/mull.yml
         run: |
           mkdir -p mutation-report
-          TEST_BIN=$(find build-mutation/bin -type f -name test_23_encryption_layer | head -n1)
+          TEST_BIN=$(find build-mutation/bin -type f -name test_main | head -n1)
           if [ -z "$TEST_BIN" ]; then
-            echo "::error title=Mull target missing::test_23_encryption_layer executable not found"
+            echo "::error title=Mull target missing::test_main executable not found"
             exit 1
           fi
           set -o pipefail
@@ -85,7 +85,7 @@ jobs:
             --reporters Sarif \
             --report-dir mutation-report \
             --report-name mutation \
-            "$TEST_BIN" 2>&1 | tee mull.log
+            "$TEST_BIN" --only test_23_encryption_layer 2>&1 | tee mull.log
       - name: Upload mutation reports
         if: always()
         uses: actions/upload-artifact@v4

@@ -1,7 +1,7 @@
 //
 // SymphonySQLite 冒烟测试集 (test_smoke.cpp)
 // plans/14 P-01: S-01 ~ S-04 最小主干验证
-//   - 由 test_single_main.cpp 作为 main，各自生成独立可执行
+//   - 由 test_main.cpp 统一注册（--only smoke_*），单一 test_main 可执行
 //   - 使用自建自清临时库（test_cleanupFile + SYMPHONY_TEST_DIR 隔离）
 //   - 只覆盖最小主干：打开/关闭、建表、插入/查询、事务回滚
 //
