@@ -52,26 +52,38 @@ jobs:
       - name: Parallel tests (ctest -j4)
         run: |
           set -o pipefail
-          ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | tee ctest.log
+          ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-junit junit.xml --output-on-failure 2>&1 | tee ctest.log
       - name: Verify SymphonyCrypto tests ran without skip
         run: |
           test -f build/bin/Release/libsymphonycrypto.so
           set -o pipefail
-          ctest --test-dir build -C Release -R "^(test_col_crypto|test_23_encryption_layer)$" -V --output-on-failure 2>&1 | tee crypto-tests.log
+          ctest --test-dir build -C Release -R "^(test_col_crypto|test_23_encryption_layer)$" -V --output-junit crypto-junit.xml --output-on-failure 2>&1 | tee crypto-tests.log
           if grep -E "\[SKIP\]|skipping column crypto tests" crypto-tests.log; then
             echo "::error title=SymphonyCrypto skip detected::Required column crypto tests were skipped"
             exit 1
           fi
           grep -q "\[PASS\]" crypto-tests.log
           grep -q "passed=[1-9].*failed=0" crypto-tests.log
-      - name: Report test errors
-        if: failure()
-        run: |
-          if [ -f ctest.log ]; then
-            grep -E "Failed|\[FAIL\]|Timeout|SEGFAULT|Subprocess aborted|passed=.*failed=[1-9]|failed=[1-9]" ctest.log | tail -n 10 | while IFS= read -r line; do
-              echo "::error title=Test failure::${line//'%'/'%25'}"
-            done
-          fi
+      - name: Test summary (annotations + step summary)
+        if: always()
+        run: >-
+          python3 scripts/ci_test_summary.py --label "Linux / GCC"
+          --log ctest.log --log crypto-tests.log
+          --junit build/junit.xml --junit build/crypto-junit.xml
+      - name: Upload test logs and JUnit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-linux-gcc-${{ github.sha }}
+          path: |
+            ctest.log
+            crypto-tests.log
+            build/junit.xml
+            build/crypto-junit.xml
+            build/Testing/Temporary/LastTest.log
+            build/test_output_single/**/test_main.log
+          if-no-files-found: warn
+          retention-days: 7
       - name: Stage build artifacts
         run: |
           mkdir -p artifacts
@@ -100,6 +112,9 @@ jobs:
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-ninja
             mingw-w64-x86_64-openssl
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
       - name: Configure
         run: |
           OPENSSL_ROOT="$(cygpath -m "$(dirname "$(dirname "$(command -v gcc)")")")"
@@ -120,26 +135,39 @@ jobs:
       - name: Parallel tests (ctest -j4)
         run: |
           set -o pipefail
-          ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | tee ctest.log
+          ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-junit junit.xml --output-on-failure 2>&1 | tee ctest.log
       - name: Verify SymphonyCrypto tests ran without skip
         run: |
           test -f build/bin/Release/SymphonyCrypto.dll
           set -o pipefail
-          ctest --test-dir build -C Release -R "^(test_col_crypto|test_23_encryption_layer)$" -V --output-on-failure 2>&1 | tee crypto-tests.log
+          ctest --test-dir build -C Release -R "^(test_col_crypto|test_23_encryption_layer)$" -V --output-junit crypto-junit.xml --output-on-failure 2>&1 | tee crypto-tests.log
           if grep -E "\[SKIP\]|skipping column crypto tests" crypto-tests.log; then
             echo "::error title=SymphonyCrypto skip detected::Required column crypto tests were skipped"
             exit 1
           fi
           grep -q "\[PASS\]" crypto-tests.log
           grep -q "passed=[1-9].*failed=0" crypto-tests.log
-      - name: Report test errors
-        if: failure()
-        run: |
-          if [ -f ctest.log ]; then
-            grep -E "Failed|\[FAIL\]|Timeout|SEGFAULT|Subprocess aborted|passed=.*failed=[1-9]|failed=[1-9]" ctest.log | tail -n 10 | while IFS= read -r line; do
-              echo "::error title=Test failure::${line//'%'/'%25'}"
-            done
-          fi
+      - name: Test summary (annotations + step summary)
+        if: always()
+        shell: pwsh
+        run: >-
+          python scripts/ci_test_summary.py --label "Windows / MinGW64"
+          --log ctest.log --log crypto-tests.log
+          --junit build/junit.xml --junit build/crypto-junit.xml
+      - name: Upload test logs and JUnit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-windows-mingw64-${{ github.sha }}
+          path: |
+            ctest.log
+            crypto-tests.log
+            build/junit.xml
+            build/crypto-junit.xml
+            build/Testing/Temporary/LastTest.log
+            build/test_output_single/**/test_main.log
+          if-no-files-found: warn
+          retention-days: 7
       - name: Stage build artifacts
         run: |
           mkdir -p artifacts
@@ -156,6 +184,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
       - name: Locate OpenSSL
         id: openssl
         shell: pwsh
@@ -199,7 +230,7 @@ jobs:
       - name: Parallel tests (ctest -j4)
         shell: pwsh
         run: |
-          ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | Tee-Object -FilePath ctest.log
+          ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-junit junit.xml --output-on-failure 2>&1 | Tee-Object -FilePath ctest.log
           exit $LASTEXITCODE
       - name: Verify SymphonyCrypto tests ran without skip
         shell: pwsh
@@ -208,7 +239,7 @@ jobs:
             Write-Host "::error title=SymphonyCrypto missing::build/bin/Release/SymphonyCrypto.dll not staged"
             exit 1
           }
-          ctest --test-dir build -C Release -R "^(test_col_crypto|test_23_encryption_layer)$" -V --output-on-failure 2>&1 | Tee-Object -FilePath crypto-tests.log
+          ctest --test-dir build -C Release -R "^(test_col_crypto|test_23_encryption_layer)$" -V --output-junit crypto-junit.xml --output-on-failure 2>&1 | Tee-Object -FilePath crypto-tests.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Select-String -Path crypto-tests.log -Pattern '\[SKIP\]','skipping column crypto tests' -Quiet) {
             Write-Host "::error title=SymphonyCrypto skip detected::Required column crypto tests were skipped"
@@ -218,23 +249,27 @@ jobs:
             Write-Host "::error title=SymphonyCrypto tests missing::No [PASS] output found"
             exit 1
           }
-      - name: Report test errors
-        if: failure()
+      - name: Test summary (annotations + step summary)
+        if: always()
         shell: pwsh
-        run: |
-          if (Test-Path ctest.log) {
-            Get-Content ctest.log | Select-String -Pattern 'Failed|FAILED|\[FAIL\]|Timeout|SEGFAULT|Subprocess aborted|Exception|passed=.*failed=[1-9]|failed=[1-9]' | Select-Object -Last 10 | ForEach-Object {
-              $line = $_.Line -replace '%','%25'
-              Write-Host "::error title=Test failure::$line"
-            }
-          }
-          $lastLog = "build\Testing\Temporary\LastTest.log"
-          if (Test-Path $lastLog) {
-            Get-Content $lastLog -Tail 120 | Select-String -Pattern '^[0-9]+/[0-9]+ Test|Test Failed|Test command|Test timeout|Subprocess aborted|Exit code|\[FAIL\]|failed=|SKIP' | Select-Object -Last 12 | ForEach-Object {
-              $line = $_.Line.Trim() -replace '%','%25'
-              Write-Host "::error title=Test detail::$line"
-            }
-          }
+        run: >-
+          python scripts/ci_test_summary.py --label "Windows / MSVC 2022"
+          --log ctest.log --log crypto-tests.log
+          --junit build/junit.xml --junit build/crypto-junit.xml
+      - name: Upload test logs and JUnit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-windows-msvc-${{ github.sha }}
+          path: |
+            ctest.log
+            crypto-tests.log
+            build/junit.xml
+            build/crypto-junit.xml
+            build/Testing/Temporary/LastTest.log
+            build/test_output_single/**/test_main.log
+          if-no-files-found: warn
+          retention-days: 7
       - name: Stage build artifacts
         shell: pwsh
         run: |
@@ -286,28 +321,22 @@ jobs:
       - name: Parallel tests under sanitizers
         run: |
           set -o pipefail
-          ctest --test-dir build-san -C Debug -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | tee ctest.log
-      - name: Report test errors
-        if: failure()
-        run: |
-          if [ -f ctest.log ]; then
-            grep -E "Failed|\[FAIL\]|Timeout|SEGFAULT|Subprocess aborted|AddressSanitizer|UndefinedBehaviorSanitizer|runtime error|SUMMARY:|passed=.*failed=[1-9]|failed=[1-9]" ctest.log | tail -n 15 | while IFS= read -r line; do
-              echo "::error title=Test failure::${line//'%'/'%25'}"
-            done
-          fi
-          if [ -f build-san/Testing/Temporary/LastTest.log ]; then
-            grep -E "ERROR: AddressSanitizer|runtime error:|SUMMARY:|Test command|Test Failed" build-san/Testing/Temporary/LastTest.log | tail -n 40 | while IFS= read -r line; do
-              echo "::error title=Sanitizer detail::${line//'%'/'%25'}"
-            done
-          fi
-      - name: Upload sanitizer failure logs
-        if: failure()
+          ctest --test-dir build-san -C Debug -j4 -E "^SymphonySQLiteTests$" --output-junit junit.xml --output-on-failure 2>&1 | tee ctest.log
+      - name: Test summary (annotations + step summary)
+        if: always()
+        run: >-
+          python3 scripts/ci_test_summary.py --label "Linux / ASan + UBSan"
+          --log ctest.log --junit build-san/junit.xml
+      - name: Upload sanitizer and test logs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: sanitizer-logs-${{ github.sha }}
           path: |
             ctest.log
+            build-san/junit.xml
             build-san/Testing/Temporary/LastTest.log
+            build-san/test_output_single/**/test_main.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -354,15 +383,12 @@ jobs:
           set -o pipefail
           find build-cov -name '*.gcda' -delete
           # Serial execution avoids concurrent .gcda writes/corruption on the shared library
-          ctest --test-dir build-cov -C Debug -j1 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | tee ctest.log
-      - name: Report test errors
-        if: failure()
-        run: |
-          if [ -f ctest.log ]; then
-            grep -E "Failed|\[FAIL\]|Timeout|SEGFAULT|Subprocess aborted|passed=.*failed=[1-9]|failed=[1-9]" ctest.log | tail -n 10 | while IFS= read -r line; do
-              echo "::error title=Test failure::${line//'%'/'%25'}"
-            done
-          fi
+          ctest --test-dir build-cov -C Debug -j1 -E "^SymphonySQLiteTests$" --output-junit junit.xml --output-on-failure 2>&1 | tee ctest.log
+      - name: Test summary (annotations + step summary)
+        if: always()
+        run: >-
+          python3 scripts/ci_test_summary.py --label "Linux / Coverage (gcovr)"
+          --log ctest.log --junit build-cov/junit.xml
       - name: Detect gcov executable
         run: |
           GCOV_EXE="$(cc -print-prog-name=gcov)"
@@ -442,6 +468,10 @@ jobs:
             gcovr.log
             diff.patch
             diff-coverage.html
+            ctest.log
+            build-cov/junit.xml
+            build-cov/Testing/Temporary/LastTest.log
+            build-cov/test_output_single/**/test_main.log
           if-no-files-found: warn
           retention-days: 7
 

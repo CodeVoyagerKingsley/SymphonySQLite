@@ -86,6 +86,9 @@ jobs:
             --report-dir mutation-report \
             --report-name mutation \
             "$TEST_BIN" --only test_23_encryption_layer 2>&1 | tee mull.log
+      - name: Summarize mutation results
+        if: always()
+        run: python3 scripts/mull_summary.py --report-dir mutation-report --log mull.log
       - name: Upload mutation reports
         if: always()
         uses: actions/upload-artifact@v4

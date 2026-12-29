@@ -377,6 +377,7 @@ sym_db_create_builtin("mydata.db", &db);
 ## 测试与 CI
 
 - **测试**：源码拆分为 `test_01`~`test_25`、`test_27_encryption_migration`、`test_col_crypto.c`、`internal/test_26_internal_utils.cpp`、`test_smoke.cpp`，由 `test_main.cpp` 注册并链接为**单一 `test_main.exe`**（32 个注册组）；`test_main` 默认全量，`--only <name>` 跑单体、`--loop <N>` 循环单体/全量、`--help` 列组名；`ctest -C Debug -j4` 共 33 项全部通过（32 个 `--only` 条目 + 1 个全量 `SymphonySQLiteTests`；coverage 补充 `test_25_coverage_edges` 18 项检查 + `test_26_internal_utils` 3 项检查）
+- **统一测试汇总（plans/20）**：`test_main` 输出组级/断言级 `Passed/Failed/Skipped`、耗时、`=== FAILURES (N) ===`（`group/file:line/message/context/expected/actual/repro/full_log`，字段截断/脱敏/去重，每组≤20/全局≤200）与 `=== SUMMARY ===`；`--loop` 输出每轮摘要与累计；0 断言组判失败；`test_col_crypto.c` 移除 `assert()` abort 改为计数失败；完整日志落盘 `test_output*/.../test_main.log`；CTest 生成 JUnit XML，CI 通过 `scripts/ci_test_summary.py` 写 Step Summary 与精简 `::error` annotations，full log/JUnit 作为 artifact 上传
 - **CTest 分层**：标签 `smoke`（4 项，TIMEOUT 30s）/ `col_crypto`（1 项）/ `full`（26 功能 + 内部工具 + 全量，TIMEOUT 300/60/420s）；`ctest -L smoke` 用于快速主干验证（独立 `.github/workflows/smoke.yml`，`SYMPHONY_BUILD_FULL_TESTS=OFF` 时仍只构建一个 `test_main.exe`）
 - **并行隔离**：CTest 每条 `--only <name>` 通过 `SYMPHONY_TEST_DIR` 使用专属输出目录，多进程调用同一个 `test_main.exe`，支持 `ctest -j4` 无冲突并行
 - **CI**（`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`）：
@@ -384,8 +385,8 @@ sym_db_create_builtin("mydata.db", &db);
   - Linux ASan + UBSan 动态检测
   - gcovr 覆盖率（产出 `coverage.json` / `coverage.xml` / `coverage/index.html`）；总行覆盖率门槛 80%，PR/push 增量覆盖率门槛 80%（`diff-cover`；本地参考基线：总行 87.7%、生产源码 `src/` 88.4%）
   - 静态分析（Linux）：clang-tidy（`clang-analyzer-*` + `bugprone-*`）与 cppcheck（error/warning）按 `ci/baselines/*.json` baseline 拦截新增严重问题；`scripts/check_versions.py` 校验版本与 API 索引一致性
-  - 本地 `.githooks/pre-commit` 仅对 staged C/C++ 执行 clang-format（安装：`git config core.hooksPath .githooks`；不编译不测试）
-  - Nightly（仅 schedule / workflow_dispatch，Linux）：Mull 变异测试 + libFuzzer/ASan fuzz（`.sym` 解析与参数绑定），初期不设硬门槛；不含 Windows/macOS 变异/fuzz
+  - 本地提交门禁（plans/20，详见 [`docs/commit-gates.md`](docs/commit-gates.md)）：`python scripts/setup_hooks.py` 启用 `core.hooksPath=.githooks`；pre-commit 执行 clang-format、`git diff --cached --check`、临时/敏感/私钥文件拦截与版本/API 一致性检查，commit-msg 校验双语 Conventional Commit；pre-push 在约 55s 预算内增量构建 `test_main` + `ctest -L smoke` + 受影响测试组（源码/测试基础设施改动跑全部非聚合 CTest，`SYMPHONY_BUILD_DIR` 可指定构建目录），不提供跳过开关；禁止 `--no-verify`/`--skip-tests`
+  - Nightly（仅 schedule / workflow_dispatch，Linux）：Mull 变异测试 + libFuzzer/ASan fuzz（`.sym` 解析与参数绑定），初期不设硬门槛；`scripts/mull_summary.py` 输出 killed/survived/not_covered/timeout/score 摘要；不含 Windows/macOS 变异/fuzz
   - 构建产物 artifact 上传（链名 + commit sha，保留 7 天）；Doxygen API 文档与 `docs/api_index.json` 打包为 docs artifact（保留 7 天）；push 到 master/main 时通过 GitHub Pages（Source=GitHub Actions）部署 Doxygen HTML 到 `https://codevoyagerkingsley.github.io/SymphonySQLite/`
 - **API 索引**：`python scripts/gen_api_docs.py` 生成 `docs/api_index.json`，`python scripts/query_docs.py <名称>` 查询
 

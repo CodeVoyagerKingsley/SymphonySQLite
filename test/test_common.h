@@ -14,6 +14,7 @@
 #include <cerrno>
 
 #include "SymphonySQLite.h"
+#include "test_report.h"
 
 #ifdef _WIN32
 #include <direct.h>
@@ -44,25 +45,17 @@ inline std::string keyPath(const char *name) {
 }
 
 // ============================================================
-// pass/fail 输出宏（保留原格式，兼容 CI 日志解析）
+// pass/fail/skip 宏由 test_report.h 提供（plans/20）：
+// 捕获 __FILE__/__LINE__，记录全局断言级统计与失败详情，保留 [PASS]/[FAIL]/[SKIP] 文本。
 // ============================================================
-
-static inline void test_pass(const char *msg) {
-    std::printf("[PASS] %s\n", msg);
-    std::fflush(stdout);
-}
-
-static inline void test_fail(const char *msg) {
-    std::printf("[FAIL] %s\n", msg);
-    std::fflush(stdout);
-}
 
 // ============================================================
 // 目录创建
 // ============================================================
 
 static inline bool test_makeDir(const char *path) {
-    if (!path || !*path) return false;
+    if (!path || !*path)
+        return false;
     // 逐级创建父目录，支持嵌套的并行测试输出目录
     std::string full(path);
     for (size_t i = 1; i < full.size(); ++i) {

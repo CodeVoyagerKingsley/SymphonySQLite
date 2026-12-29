@@ -1,12 +1,19 @@
 #!/bin/sh
-# SymphonySQLite 极简本地 pre-commit hook：仅格式化 staged C/C++，不编译、不测试。
-# 安装：git config core.hooksPath .githooks
+# SymphonySQLite pre-commit gate (plans/20, BS-004):
+#   1) clang-format staged C/C++ (if available)
+#   2) blocked paths / private keys / diff --check / version+API consistency
+# No bypass switches are provided; --no-verify is forbidden by BS-004.
+set -eu
+
+ROOT="$(git rev-parse --show-toplevel)"
 if command -v python3 >/dev/null 2>&1; then
     PY=python3
 elif command -v python >/dev/null 2>&1; then
     PY=python
 else
-    echo "[pre-commit] warning: python not found; skipping formatting" >&2
-    exit 0
+    echo "[pre-commit] python not found; commit blocked (install Python 3)" >&2
+    exit 1
 fi
-exec "$PY" "$(git rev-parse --show-toplevel)/scripts/format_staged.py"
+
+"$PY" "$ROOT/scripts/format_staged.py" || exit 1
+exec "$PY" "$ROOT/scripts/preflight.py" --mode pre-commit

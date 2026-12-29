@@ -307,6 +307,7 @@ if(BUILD_TESTS)
 	function(sym_configure_test_target tgt)
 		target_include_directories(${tgt} PRIVATE
 				${CMAKE_CURRENT_SOURCE_DIR}/src
+				${CMAKE_CURRENT_SOURCE_DIR}/test
 				${SQLITE3MC_ROOT}
 		)
 		target_compile_definitions(${tgt} PRIVATE

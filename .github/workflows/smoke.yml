@@ -39,6 +39,7 @@ jobs:
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-ninja
             mingw-w64-x86_64-openssl
+            mingw-w64-x86_64-python
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libssl-dev ninja-build
@@ -68,4 +69,23 @@ jobs:
             done
           fi
       - name: Run smoke tests (ctest -L smoke)
-        run: ctest --test-dir build-smoke -C Release -L smoke -j4 --output-on-failure
+        run: |
+          set -o pipefail
+          ctest --test-dir build-smoke -C Release -L smoke -j4 --output-junit junit.xml --output-on-failure 2>&1 | tee smoke.log
+      - name: Test summary (annotations + step summary)
+        if: always()
+        run: |
+          if command -v python3 >/dev/null 2>&1; then PY=python3; else PY=python; fi
+          "$PY" scripts/ci_test_summary.py --label "${{ matrix.name }}" --log smoke.log --junit build-smoke/junit.xml
+      - name: Upload smoke logs and JUnit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-logs-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            smoke.log
+            build-smoke/junit.xml
+            build-smoke/Testing/Temporary/LastTest.log
+            build-smoke/test_output_smoke/**/test_main.log
+          if-no-files-found: warn
+          retention-days: 7

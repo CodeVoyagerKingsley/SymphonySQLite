@@ -1,0 +1,16 @@
+#!/bin/sh
+# SymphonySQLite pre-push gate (plans/20, BS-004):
+#   incremental build test_main + smoke + affected groups (bounded ~55s, no bypass env).
+set -eu
+
+ROOT="$(git rev-parse --show-toplevel)"
+if command -v python3 >/dev/null 2>&1; then
+    PY=python3
+elif command -v python >/dev/null 2>&1; then
+    PY=python
+else
+    echo "[pre-push] python not found; push blocked (install Python 3)" >&2
+    exit 1
+fi
+
+exec "$PY" "$ROOT/scripts/preflight.py" --mode pre-push

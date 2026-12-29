@@ -2,9 +2,11 @@
 // SymphonySQLite 内部工具单元测试（test_26_internal_utils）
 // 直接编译 src/InternalUtils.cpp 覆盖 jsonFindKey / fastMemcpy / fastHexEncode
 // 的 SIMD 与标量尾部路径（plans/17-COVERAGE-80 Phase 2）。
+// plans/20：失败记录带调用点 file:line 并纳入统一汇总。
 //
 
 #include "InternalUtils.h"
+#include "test_report.h"
 
 #include <cstdio>
 #include <cstring>
@@ -14,15 +16,16 @@
 static int g_passed = 0;
 static int g_failed = 0;
 
-static void check(bool cond, const char* name) {
+static void check_impl(bool cond, const char *name, const char *file, int line) {
     if (cond) {
-        std::printf("[PASS] %s\n", name);
+        sym_test_report_pass(file, line, name);
         g_passed++;
     } else {
-        std::printf("[FAIL] %s\n", name);
+        sym_test_report_fail(file, line, name, "check() condition was false", "true", "false");
         g_failed++;
     }
 }
+#define check(cond, name) check_impl((cond), (name), __FILE__, __LINE__)
 
 static bool testJsonFindKey() {
     using namespace InternalUtils;
@@ -34,20 +37,20 @@ static bool testJsonFindKey() {
     ok = ok && jsonFindKey("12345", "a") == nullptr;
     ok = ok && jsonFindKey("{", "a") == nullptr;
 
-    const char* json = "{\n  \"name\" : \"alice\", \"id\": 42, \"empty\": null }";
-    const char* name = jsonFindKey(json, "name");
+    const char *json = "{\n  \"name\" : \"alice\", \"id\": 42, \"empty\": null }";
+    const char *name = jsonFindKey(json, "name");
     ok = ok && name != nullptr && std::strstr(name, "\"alice\"") == name + 1;
-    const char* id = jsonFindKey(json, "id");
+    const char *id = jsonFindKey(json, "id");
     ok = ok && id != nullptr && std::strstr(id, "42") == id + 1;
-    const char* missing = jsonFindKey(json, "missing");
+    const char *missing = jsonFindKey(json, "missing");
     ok = ok && missing == nullptr;
 
-    const char* noColon = "{\"abc\" \"def\"}";
+    const char *noColon = "{\"abc\" \"def\"}";
     ok = ok && jsonFindKey(noColon, "abc") == nullptr;
-    const char* tailBrace = "{\"zz\": 1}";
+    const char *tailBrace = "{\"zz\": 1}";
     ok = ok && jsonFindKey(tailBrace, "aa") == nullptr;
-    const char* comma = "{\"aa\": 1,\"bb\": 2}";
-    const char* bb = jsonFindKey(comma, "bb");
+    const char *comma = "{\"aa\": 1,\"bb\": 2}";
+    const char *bb = jsonFindKey(comma, "bb");
     ok = ok && bb != nullptr && std::strstr(bb, "2") == bb + 1;
 
     check(ok, "26a: jsonFindKey edge cases and traversal");
@@ -62,11 +65,15 @@ static bool testFastMemcpy() {
     for (size_t n : sizes) {
         std::vector<unsigned char> src(n + 2, 0);
         std::vector<unsigned char> dst(n + 2, 0xCC);
-        for (size_t i = 0; i < n; i++) src[i] = (unsigned char) ((i * 37u + 11u) & 0xFFu);
+        for (size_t i = 0; i < n; i++)
+            src[i] = (unsigned char)((i * 37u + 11u) & 0xFFu);
         fastMemcpy(dst.data() + 1, src.data(), n);
         ok = ok && dst[0] == 0xCC && dst[n + 1] == 0xCC;
         for (size_t i = 0; i < n; i++) {
-            if (dst[i + 1] != src[i]) { ok = false; break; }
+            if (dst[i + 1] != src[i]) {
+                ok = false;
+                break;
+            }
         }
     }
     check(ok, "26b: fastMemcpy SIMD + scalar tail with sentinels");
@@ -77,11 +84,12 @@ static bool testFastHexEncode() {
     using namespace InternalUtils;
 
     const size_t sizes[] = {0, 1, 15, 16, 17, 31, 32, 33, 64};
-    static const char* HEX = "0123456789abcdef";
+    static const char *HEX = "0123456789abcdef";
     bool ok = true;
     for (size_t n : sizes) {
         std::vector<unsigned char> data(n);
-        for (size_t i = 0; i < n; i++) data[i] = (unsigned char) ((i * 29u + 3u) & 0xFFu);
+        for (size_t i = 0; i < n; i++)
+            data[i] = (unsigned char)((i * 29u + 3u) & 0xFFu);
         std::vector<char> out(n * 2 + 2, 'Z');
         fastHexEncode(data.data(), n, out.data());
         ok = ok && out[n * 2] == '\0' && out[n * 2 + 1] == 'Z';
@@ -97,14 +105,17 @@ static bool testFastHexEncode() {
 }
 
 int run_test_26_internal_utils(int *passed, int *failed) {
+    g_passed = 0;
+    g_failed = 0;
     std::printf("========================================\n");
     std::printf("  SymphonySQLite InternalUtils 单元测试\n");
     std::printf("========================================\n");
     testJsonFindKey();
     testFastMemcpy();
     testFastHexEncode();
-    std::printf("    -> test_26_internal_utils: passed=%d, failed=%d\n", g_passed, g_failed);
-    if (passed) *passed = g_passed;
-    if (failed) *failed = g_failed;
+    if (passed)
+        *passed = g_passed;
+    if (failed)
+        *failed = g_failed;
     return g_failed > 0 ? 1 : 0;
 }
