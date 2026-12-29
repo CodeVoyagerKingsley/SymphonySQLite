@@ -57,6 +57,7 @@ int run_test_23_encryption_layer(int *passed, int *failed);
 int run_test_24_cross_consistency(int *passed, int *failed);
 int run_test_25_coverage_edges(int *passed, int *failed);
 int run_test_27_encryption_migration(int *passed, int *failed);
+int run_test_28_page_cipher(int *passed, int *failed);
 int run_test_26_internal_utils(int *passed, int *failed);
 extern "C" int run_test_col_crypto(int *passed, int *failed);
 #endif
@@ -103,6 +104,7 @@ static TestEntry g_tests[] = {
     {"test_24_cross_consistency", (TestEntryFunc)run_test_24_cross_consistency},
     {"test_25_coverage_edges", (TestEntryFunc)run_test_25_coverage_edges},
     {"test_27_encryption_migration", (TestEntryFunc)run_test_27_encryption_migration},
+    {"test_28_page_cipher", (TestEntryFunc)run_test_28_page_cipher},
     {"test_26_internal_utils", (TestEntryFunc)run_test_26_internal_utils},
     {"test_col_crypto", (TestEntryFunc)run_test_col_crypto},
 #endif

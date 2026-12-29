@@ -36,22 +36,22 @@ TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF TH
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## 2. SQLite3 Multiple Ciphers（随源码打包）
+## 2. SQLite3 Multiple Ciphers 2.8.0（随源码打包）
 
-- 位置：`3rdparty/sqlite3mc/sqlite3mc_amalgamation.c` / `.h`（及同目录 SQLite 原始 amalgamation）
-- 用途：sqlite3mc 加密版 SQLite 引擎（页级 AES-256-CBC）
-- 许可：**MIT License**（SQLite3 Multiple Ciphers 扩展）；所包含的原始 SQLite 内核为 **Public Domain**
-- 版权：Copyright (c) 2006-2025 Ulrich Telle（SQLite3 Multiple Ciphers）；SQLite 版权声明见 `3rdparty/sqlite3mc/sqlite3.c`
+- 位置：`3rdparty/sqlite3mc/sqlite3mc_amalgamation.c` / `.h`、`sqlite3.h`、`sqlite3ext.h`、`shell3mc_amalgamation.c`、`README.md`
+- 用途：sqlite3mc 2.8.0 加密版 SQLite 引擎（SQLite 3.54.1 内核）；页级多 cipher 支持，新库默认 AES-256-GCM-SIV（`aes256gcm` + `aes-256-gcm-siv`，RFC 8452），旧 ChaCha20-Poly1305（`chacha20`）保持兼容读取
+- 许可：**MIT License**（SQLite3 Multiple Ciphers 扩展）；所包含的原始 SQLite 内核为 **Public Domain**；amalgamation 内嵌的第三方密码算法组件（含 libaegis、Argon2、ChaCha20/Poly1305/sodium 派生代码、Ascon、AES/Rijndael 等）保留各自 MIT/BSD/CC0/Public Domain 许可头，详见 `sqlite3mc_amalgamation.c` 对应段注释
+- 版权：Copyright (c) 2006-2026 Ulrich Telle（SQLite3 Multiple Ciphers）；SQLite 版权声明见 `sqlite3mc_amalgamation.h` 内嵌 SQLite 头
 
 ```text
 Name:        sqlite3mc.c
 Purpose:     Amalgamation of the SQLite3 Multiple Ciphers encryption extension for SQLite
 Author:      Ulrich Telle
-Copyright:   (c) 2006-2025 Ulrich Telle
+Copyright:   (c) 2006-2026 Ulrich Telle
 License:     MIT
 ```
 
-MIT 许可全文：<https://opensource.org/licenses/MIT>；原始 SQLite 公共领域声明见 `3rdparty/sqlite3mc/sqlite3.c`。
+MIT 许可全文：<https://opensource.org/licenses/MIT>；原始 SQLite 公共领域声明见 <https://www.sqlite.org/copyright.html> 与 `sqlite3mc_amalgamation.h`。
 
 ## 3. OpenSSL（外部依赖，非随仓打包）
 

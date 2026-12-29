@@ -3,7 +3,7 @@
 
 DOXYFILE_ENCODING      = UTF-8
 PROJECT_NAME           = "SymphonySQLite"
-PROJECT_NUMBER         = 2.6.0
+PROJECT_NUMBER         = 2.7.0
 PROJECT_BRIEF          = "高性能 SQLite 加密封装库：AES-256 + RSA-4096 + 异步无锁写入 + SIMD 加速"
 OUTPUT_DIRECTORY       = docs
 CREATE_SUBDIRS         = NO

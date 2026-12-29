@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="CHANGELOG.md">
-    <img src="https://img.shields.io/badge/SYMPHONY_SQLITE-V2.6.0-007EC6?style=for-the-badge&logo=sqlite&logoColor=white&labelColor=555555" alt="SymphonySQLite v2.6.0">
+    <img src="https://img.shields.io/badge/SYMPHONY_SQLITE-V2.7.0-007EC6?style=for-the-badge&logo=sqlite&logoColor=white&labelColor=555555" alt="SymphonySQLite v2.7.0">
   </a>
 </p>
 
@@ -30,9 +30,9 @@
 
 <h1 align="center">SymphonySQLite</h1>
 
-<p align="center">高性能 SQLite 二次封装库 — 内置 AES-256 整库加密、RSA-4096 密钥保护、AES-256-GCM 列级加密、异步无锁写入、SIMD 加速。</p>
+<p align="center">高性能 SQLite 二次封装库 — 内置 AES-256-GCM-SIV 整库加密、RSA-4096 密钥保护、AES-256-GCM 列级加密、异步无锁写入、SIMD 加速。</p>
 
-> 当前版本 v2.6.0，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前版本 v2.7.0，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -43,7 +43,8 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 ### 主要特性
 
 - **双层加密体系**
-  - 整库加密：AES-256-CBC 页级透明加密（sqlite3mc 引擎），RSA-4096(OAEP-SHA256) 封装 AES 数据密钥
+  - 整库加密：新库默认 **AES-256-GCM-SIV**（RFC 8452，sqlite3mc 2.8.0 `aes256gcm`，28B reserved，含页号/页头 AAD 认证），旧版 **ChaCha20-Poly1305** 库（32B reserved）自动透明读取；RSA-4096(OAEP-SHA256) 封装 AES 数据密钥
+  - 页加密兼容与迁移（plans/24）：新库写 AES-256-GCM-SIV；旧 ChaCha20-Poly1305 库（含 `.sym` v1/v2/v3）可直接打开；`sym_db_backup`/`sym_db_rekey` 保持原 cipher，不静默切换；需要转换时使用 `sym_db_migrate_encryption` 显式迁移；旧版本库无法打开新 AES-GCM-SIV 库；`.sym` 字节布局与 migration journal 保持 v1/v2/v3 不变
   - 列级加密：AES-256-GCM + HMAC-SHA256，运行时动态加载 SymphonyCrypto 运行时库（Windows `SymphonyCrypto.dll` / Linux `libsymphonycrypto.so`，要求 ≥ 2.0.0），CMake 自动 staging 到输出目录，编译期零静态依赖
 - **四种密钥模式（keyMode 0-3）**：明文密钥 / 本地 PEM / 内置密钥对 / 外部 PEM
 - **主密码双层密钥架构（keyMode=4，ADR-014/020）**：PBKDF2-HMAC-SHA512(password, salt16) → KEK，独立随机生成 DEK_mc（整库）与 DEK_sym（列级），AES-256-GCM 包装、分离存储于 `.sym` v2；无页层列加密使用 `.sym` v3 KEK 信封保护 `DEK_sym`；改密仅重包装 DEK（WRAP_ONLY，数据页不动）；支持 DEK_sym 版本轮换（FULL_ROTATE）
@@ -59,7 +60,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - **mmap 内存映射 I/O** — 可配置
 - **数据库管理** — 在线备份、密钥更换
 - **纯 C ABI** — 94 个导出函数（含旧命名兼容别名），任何语言可调用
-- **33 项 CTest 全绿** — 源码按 `test_01`~`test_25` / `test_27` 拆分，只输出一个 `test_main.exe`（32 个注册组：26 功能 + 内部工具 + 列加密 + 4 冒烟），支持 `--only <组名>` / `--loop <N>` / `--help`；CTest 通过参数调度同一 exe 并行运行，`ctest -L smoke` 快速主干验证
+- **34 项 CTest 全绿** — 源码按 `test_01`~`test_25` / `test_27` / `test_28` 拆分，只输出一个 `test_main.exe`（33 个注册组：27 功能 + 内部工具 + 列加密 + 4 冒烟），支持 `--only <组名>` / `--loop <N>` / `--help`；CTest 通过参数调度同一 exe 并行运行，`ctest -L smoke` 快速主干验证
 
 ### 性能
 
@@ -93,7 +94,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 ├─────────────────────────────────────────────────────────────┤
 │                      加密引擎层                             │
 │    ┌─────────────────┐      ┌─────────────────────────┐     │
-│    │  RSA-4096 密钥   │      │   AES-256 透明加密      │     │
+│    │  RSA-4096 密钥   │      │ AES-256-GCM-SIV 加密    │     │
 │    │  (本地/内置)     │      │    (sqlite3mc 引擎)     │     │
 │    └─────────────────┘      └─────────────────────────┘     │
 │    ┌─────────────────┐      ┌─────────────────────────┐     │
@@ -118,7 +119,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 | ------------------- | ------------------------------------------------------------ |
 | **AsyncWriteQueue** | 异步写入队列，非阻塞提交任务，后台 Writer 线程批量执行       |
 | **BufferPool**      | 条目缓冲池，累积 SQL 语句达到阈值后批量提交，减少事务开销     |
-| **加密引擎**        | AES-256 透明加密 + RSA-4096 非对称密钥管理                   |
+| **加密引擎**        | 页层默认 AES-256-GCM-SIV（RFC 8452），旧 ChaCha20-Poly1305 兼容读取 + RSA-4096 非对称密钥管理 |
 | **列级加密**         | ColCryptoAdapter 动态加载 SymphonyCrypto 运行时库（Windows `SymphonyCrypto.dll` / Linux `libsymphonycrypto.so`），AES-256-GCM + HMAC-SHA256 |
 | **SIMD 加速**       | 利用 SSE4.2 / AVX2 加速内存复制和 Hex 编码                   |
 | **Schema 管理**     | 内置 `_sym_schema_version` 版本管理，支持用户自定义扩展      |
@@ -154,7 +155,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - CMake 3.20+
 - C++20 兼容编译器（MSVC 2022 / GCC 10+ / Clang 10+）
 - OpenSSL 3.x
-- sqlite3mc（SQLite 3.53.1 内核，已包含在 `3rdparty/` 中，无需额外下载）
+- sqlite3mc 2.8.0（SQLite 3.54.1 内核，已包含在 `3rdparty/` 中，无需额外下载；页层支持 `aes256gcm`/AES-256-GCM-SIV 与旧 `chacha20`）
 - SymphonyCrypto 运行时库（仓库内置预编译模块 `3rdparty/SymphonyCrypto/`，仅列级加密需要，运行时动态加载；CMake 自动复制到输出目录；Linux 预编译 `.so` 依赖 OpenSSL 4 运行时 `libcrypto.so.4`/`libssl.so.4`，CI 通过 `scripts/install_openssl4.sh` 自动构建安装）
 
 ### 方式一：使用 CMake 集成（推荐）
@@ -370,15 +371,15 @@ sym_db_create_builtin("mydata.db", &db);
 - **危险 PRAGMA**：`sym_db_exec` 属 raw 信任边界，禁止经其执行用户输入；会话中不要执行 `PRAGMA writable_schema=ON`、`PRAGMA journal_mode=OFF/MEMORY` 或篡改 `PRAGMA schema_version`。
 - **长事务持锁**：AsyncWriteQueue 事务仅包裹单批回调，回调内不要执行网络等慢操作，避免拉长写锁持有时间。
 - **能力边界**：本库为嵌入式单机库（无主从复制/分片，不支持多机共享同一份数据）；适合几十 GB 以内、写并发不高的场景。
-- **引擎安全更新**：内置 sqlite3mc 内核当前为 SQLite 3.53.1，引擎级 CVE 需通过升级 `3rdparty/sqlite3mc` 修复（升级前运行全量 CTest）。
+- **引擎安全更新**：内置 sqlite3mc 已升级至 **2.8.0 / SQLite 3.54.1**（含上游安全修复与新版 AES 实现）；引擎级 CVE 需通过升级 `3rdparty/sqlite3mc` 修复（升级前运行全量 CTest）。
 
 ---
 
 ## 测试与 CI
 
-- **测试**：源码拆分为 `test_01`~`test_25`、`test_27_encryption_migration`、`test_col_crypto.c`、`internal/test_26_internal_utils.cpp`、`test_smoke.cpp`，由 `test_main.cpp` 注册并链接为**单一 `test_main.exe`**（32 个注册组）；`test_main` 默认全量，`--only <name>` 跑单体、`--loop <N>` 循环单体/全量、`--help` 列组名；`ctest -C Debug -j4` 共 33 项全部通过（32 个 `--only` 条目 + 1 个全量 `SymphonySQLiteTests`；coverage 补充 `test_25_coverage_edges` 18 项检查 + `test_26_internal_utils` 3 项检查）
+- **测试**：源码拆分为 `test_01`~`test_25`、`test_27_encryption_migration`、`test_28_page_cipher`、`test_col_crypto.c`、`internal/test_26_internal_utils.cpp`、`test_smoke.cpp`，由 `test_main.cpp` 注册并链接为**单一 `test_main.exe`**（33 个注册组）；`test_main` 默认全量，`--only <name>` 跑单体、`--loop <N>` 循环单体/全量、`--help` 列组名；`ctest -C Debug -j4` 共 34 项全部通过（33 个 `--only` 条目 + 1 个全量 `SymphonySQLiteTests`；coverage 补充 `test_25_coverage_edges` 18 项检查 + `test_26_internal_utils` 3 项检查 + `test_28_page_cipher` 13 项页 cipher/迁移检查）
 - **统一测试汇总（plans/20）**：`test_main` 输出组级/断言级 `Passed/Failed/Skipped`、耗时、`=== FAILURES (N) ===`（`group/file:line/message/context/expected/actual/repro/full_log`，字段截断/脱敏/去重，每组≤20/全局≤200）与 `=== SUMMARY ===`；`--loop` 输出每轮摘要与累计；0 断言组判失败；`test_col_crypto.c` 移除 `assert()` abort 改为计数失败；完整日志落盘 `test_output*/.../test_main.log`；CTest 生成 JUnit XML，CI 通过 `scripts/ci_test_summary.py` 写 Step Summary 与精简 `::error` annotations，full log/JUnit 作为 artifact 上传
-- **CTest 分层**：标签 `smoke`（4 项，TIMEOUT 30s）/ `col_crypto`（1 项）/ `full`（26 功能 + 内部工具 + 全量，TIMEOUT 300/60/420s）；`ctest -L smoke` 用于快速主干验证（独立 `.github/workflows/smoke.yml`，`SYMPHONY_BUILD_FULL_TESTS=OFF` 时仍只构建一个 `test_main.exe`）
+- **CTest 分层**：标签 `smoke`（4 项，TIMEOUT 30s）/ `col_crypto`（1 项）/ `full`（27 功能 + 内部工具 + 全量，TIMEOUT 300/60/420s）；`ctest -L smoke` 用于快速主干验证（独立 `.github/workflows/smoke.yml`，`SYMPHONY_BUILD_FULL_TESTS=OFF` 时仍只构建一个 `test_main.exe`）
 - **并行隔离**：CTest 每条 `--only <name>` 通过 `SYMPHONY_TEST_DIR` 使用专属输出目录，多进程调用同一个 `test_main.exe`，支持 `ctest -j4` 无冲突并行
 - **CI**（`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`）：
   - Linux / GCC（启用 ccache）、Windows / MinGW64 与 Windows / MSVC 2022 构建并行测试（`ctest -j4`）；三平台显式校验 SymphonyCrypto 测试完整执行且无 `[SKIP]`（CMake 自动 staging `SymphonyCrypto.dll` / `libsymphonycrypto.so`，列加密测试不跳过）

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(SymphonySQLite VERSION 2.6.0 LANGUAGES C CXX)
+project(SymphonySQLite VERSION 2.7.0 LANGUAGES C CXX)
 
 # NEVER-018: 禁止内置密钥仍为 PLACEHOLDER 时构建
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/builtin_keys.h" _SYM_BUILTIN_KEYS_CONTENT)
@@ -43,6 +43,13 @@ endif()
 if(NOT EXISTS "${SQLITE3MC_HEADER}")
 	message(FATAL_ERROR "sqlite3mc_amalgamation.h not found: ${SQLITE3MC_HEADER}")
 endif()
+
+# plans/24：新库默认 cipher 编译期设为 aes256gcm（CODEC_TYPE_AES256GCM=8）；
+# 连接级仍由 wrapper 显式配置并在打开时兼容旧 ChaCha20。
+# 2.8.0 amalgamation 引入上游未使用参数/变量警告，仅对第三方源关闭警告，不抑制自研源码。
+set_source_files_properties(${SQLITE3MC_SRC} PROPERTIES
+		COMPILE_DEFINITIONS "CODEC_TYPE=8"
+		COMPILE_OPTIONS "$<$<C_COMPILER_ID:MSVC>:/W0>$<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>")
 
 # ============================================================
 # OpenSSL 配置（可移植：优先系统/缓存/环境变量，允许用户覆盖）
@@ -313,6 +320,7 @@ if(BUILD_TESTS)
 		target_compile_definitions(${tgt} PRIVATE
 				SYMPHONYSQLITE_LIBRARY
 				SYMPHONY_EXPECTED_VERSION="${PROJECT_VERSION}"
+				SYMPHONY_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures"
 		)
 		if(MSVC)
 			target_compile_options(${tgt} PRIVATE ${SYM_MSVC_RUNTIME_OPTS})
@@ -423,6 +431,7 @@ if(BUILD_TESTS)
 					test_24_cross_consistency
 					test_25_coverage_edges
 					test_27_encryption_migration
+					test_28_page_cipher
 			)
 			foreach(t ${CLI_TEST_NAMES})
 				sym_add_cli_test(${t})

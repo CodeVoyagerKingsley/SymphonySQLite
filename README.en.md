@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="CHANGELOG.md">
-    <img src="https://img.shields.io/badge/SYMPHONY_SQLITE-V2.6.0-007EC6?style=for-the-badge&logo=sqlite&logoColor=white&labelColor=555555" alt="SymphonySQLite v2.6.0">
+    <img src="https://img.shields.io/badge/SYMPHONY_SQLITE-V2.7.0-007EC6?style=for-the-badge&logo=sqlite&logoColor=white&labelColor=555555" alt="SymphonySQLite v2.7.0">
   </a>
 </p>
 
@@ -30,9 +30,9 @@
 
 <h1 align="center">SymphonySQLite</h1>
 
-<p align="center">A high-performance SQLite wrapper library — built-in AES-256 whole-database encryption, RSA-4096 key protection, AES-256-GCM column-level encryption, asynchronous lock-free writes, and SIMD acceleration.</p>
+<p align="center">A high-performance SQLite wrapper library — built-in AES-256-GCM-SIV whole-database encryption, RSA-4096 key protection, AES-256-GCM column-level encryption, asynchronous lock-free writes, and SIMD acceleration.</p>
 
-> Current version v2.6.0. See [CHANGELOG.md](CHANGELOG.md) for the full change history.
+> Current version v2.7.0. See [CHANGELOG.md](CHANGELOG.md) for the full change history.
 
 ---
 
@@ -43,7 +43,8 @@
 ### Key Features
 
 - **Dual-layer encryption**
-  - Whole-database: AES-256-CBC page-level transparent encryption (sqlite3mc engine), AES data keys wrapped by RSA-4096 (OAEP-SHA256)
+  - Whole-database: new databases default to **AES-256-GCM-SIV** (RFC 8452, sqlite3mc 2.8.0 `aes256gcm`, 28-byte reserved, page-number/header AAD authentication); legacy **ChaCha20-Poly1305** databases (32-byte reserved) remain transparently readable; AES data keys are wrapped by RSA-4096 (OAEP-SHA256)
+  - Page-cipher compatibility & migration (plans/24): new databases write AES-256-GCM-SIV; old ChaCha20-Poly1305 databases (including `.sym` v1/v2/v3) open transparently; `sym_db_backup`/`sym_db_rekey` preserve the source cipher without silent switching; use `sym_db_migrate_encryption` for explicit migration; older library versions cannot open new AES-GCM-SIV databases; `.sym` byte layout and migration journal stay v1/v2/v3 compatible
   - Column-level cryptography: AES-256-GCM + HMAC-SHA256, dynamically loading the SymphonyCrypto runtime library at runtime (Windows `SymphonyCrypto.dll` / Linux `libsymphonycrypto.so`, requires >= 2.0.0); CMake stages it next to build outputs, zero static dependency at compile time
 - **Four key modes (keyMode 0-3)**: Plaintext key / Local PEM / Built-in key pair / External PEM
 - **Master-password two-layer key architecture (keyMode=4, ADR-014)**: PBKDF2-HMAC-SHA512(password, salt16) -> KEK wrapping independently generated DEK_mc (whole-db) and DEK_sym (column) with AES-256-GCM, stored separately in `.sym` v2; password change only re-wraps DEKs (WRAP_ONLY, data pages untouched); supports DEK_sym version rotation (FULL_ROTATE)
@@ -58,7 +59,7 @@
 - **mmap I/O** — configurable memory-mapped I/O
 - **Database management** — online backup, key rekeying
 - **Pure C ABI** — 94 exported functions (including legacy-name compatibility aliases), callable from any language
-- **33 CTest entries all passing** — split `test_01`~`test_25` / `test_27` sources producing a single `test_main.exe` (32 registered groups: 26 functional + internal utils + column crypto + 4 smoke), with `--only <name>` / `--loop <N>` / `--help`; CTest dispatches the same exe with args, `ctest -L smoke` for quick trunk verification
+- **34 CTest entries all passing** — split `test_01`~`test_25` / `test_27` / `test_28` sources producing a single `test_main.exe` (33 registered groups: 27 functional + internal utils + column crypto + 4 smoke), with `--only <name>` / `--loop <N>` / `--help`; CTest dispatches the same exe with args, `ctest -L smoke` for quick trunk verification
 
 ### Performance
 
@@ -92,7 +93,7 @@ Layered modular design with clear separation of concerns:
 ├─────────────────────────────────────────────────────────────┤
 │                  Encryption Engine Layer                    │
 │    ┌─────────────────┐      ┌─────────────────────────┐     │
-│    │  RSA-4096 Key    │      │  AES-256 Transparent   │     │
+│    │  RSA-4096 Key    │      │  AES-256-GCM-SIV       │     │
 │    │  (Local/Built-in)│      │   (sqlite3mc Engine)   │     │
 │    └─────────────────┘      └─────────────────────────┘     │
 │    ┌─────────────────┐      ┌─────────────────────────┐     │
@@ -117,7 +118,7 @@ Core module description:
 | --------------------- | -------------------------------------------------------------------------------------------------- |
 | **AsyncWriteQueue**   | Non-blocking write queue; background Writer thread executes tasks in batches                        |
 | **BufferPool**        | Batches SQL statements, commits when threshold reached, reducing transaction overhead              |
-| **Encryption Engine** | AES-256 transparent encryption + RSA-4096 asymmetric key management                                |
+| **Encryption Engine** | Page layer default AES-256-GCM-SIV (RFC 8452), legacy ChaCha20-Poly1305 readable + RSA-4096 asymmetric key management |
 | **Column Crypto**     | ColCryptoAdapter dynamically loads the SymphonyCrypto runtime library (Windows `SymphonyCrypto.dll` / Linux `libsymphonycrypto.so`); AES-256-GCM + HMAC-SHA256 |
 | **SIMD Acceleration** | SSE4.2 / AVX2 for fast memory copy and Hex encoding                                                |
 | **Schema Management** | Built-in `_sym_schema_version` version tracking with custom extension support                      |
@@ -153,7 +154,7 @@ Core module description:
 - CMake 3.20+
 - C++20 compatible compiler (MSVC 2022 / GCC 10+ / Clang 10+)
 - OpenSSL 3.x
-- sqlite3mc (SQLite 3.53.1 core, included in `3rdparty/`, no additional download required)
+- sqlite3mc 2.8.0 (SQLite 3.54.1 core, included in `3rdparty/`, no additional download required; page layer supports `aes256gcm`/AES-256-GCM-SIV and legacy `chacha20`)
 - SymphonyCrypto runtime library (bundled prebuilt module in `3rdparty/SymphonyCrypto/`, required only for column-level crypto, loaded dynamically at runtime; CMake copies it next to build outputs; the prebuilt Linux `.so` requires the OpenSSL 4 runtime `libcrypto.so.4`/`libssl.so.4`, which CI builds and installs via `scripts/install_openssl4.sh`)
 
 ### Method 1: CMake Integration (Recommended)
@@ -369,15 +370,15 @@ Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
 - **Dangerous PRAGMAs**: `sym_db_exec` is a raw trust boundary; never feed user input to it, and never run `PRAGMA writable_schema=ON`, `PRAGMA journal_mode=OFF/MEMORY`, or tamper with `PRAGMA schema_version`.
 - **Long transactions**: AsyncWriteQueue transactions only wrap one batch callback; avoid slow operations (e.g. network calls) inside callbacks to keep write-lock hold times short.
 - **Capability boundaries**: embedded single-node library (no replication/sharding, no multi-host shared database); suitable for up to tens of GB with low write concurrency.
-- **Engine security updates**: bundled sqlite3mc core is currently SQLite 3.53.1; engine-level CVEs are fixed by upgrading `3rdparty/sqlite3mc` (run full CTest before upgrading).
+- **Engine security updates**: bundled sqlite3mc is upgraded to **2.8.0 / SQLite 3.54.1** (upstream security fixes and revised AES implementations); engine-level CVEs are fixed by upgrading `3rdparty/sqlite3mc` (run full CTest before upgrading).
 
 ---
 
 ## Testing & CI
 
-- **Tests**: split sources (`test_01`~`test_25`, `test_27_encryption_migration`, `test_col_crypto.c`, `internal/test_26_internal_utils.cpp`, `test_smoke.cpp`) registered by `test_main.cpp` and linked into a **single `test_main.exe`** (32 registered groups); `test_main` runs all by default, `--only <name>` runs one group, `--loop <N>` repeats a group or all, `--help` lists groups; `ctest -C Debug -j4` runs 33 entries, all passing (32 `--only` entries + 1 full `SymphonySQLiteTests`; coverage additions: `test_25_coverage_edges` 18 checks + `test_26_internal_utils` 3 checks)
+- **Tests**: split sources (`test_01`~`test_25`, `test_27_encryption_migration`, `test_28_page_cipher`, `test_col_crypto.c`, `internal/test_26_internal_utils.cpp`, `test_smoke.cpp`) registered by `test_main.cpp` and linked into a **single `test_main.exe`** (33 registered groups); `test_main` runs all by default, `--only <name>` runs one group, `--loop <N>` repeats a group or all, `--help` lists groups; `ctest -C Debug -j4` runs 34 entries, all passing (33 `--only` entries + 1 full `SymphonySQLiteTests`; coverage additions: `test_25_coverage_edges` 18 checks + `test_26_internal_utils` 3 checks + `test_28_page_cipher` 13 page-cipher/migration checks)
 - **Unified test summary (plans/20)**: `test_main` prints per-group/per-assertion `Passed/Failed/Skipped`, elapsed time, `=== FAILURES (N) ===` (`group/file:line/message/context/expected/actual/repro/full_log`, truncated/redacted/deduplicated, max 20/group and 200/global) and `=== SUMMARY ===`; `--loop` prints per-round summary and cumulative total; zero-assertion groups fail with `no assertions executed`; `test_col_crypto.c` replaces `assert()` aborts with counted failures; full log is written to `test_output*/.../test_main.log`; CTest emits JUnit XML, CI uses `scripts/ci_test_summary.py` to write Step Summary and concise `::error` annotations, and uploads full logs/JUnit as artifacts
-- **CTest layers**: labels `smoke` (4 entries, timeout 30s) / `col_crypto` (1 entry) / `full` (26 functional + internal utils + full, timeout 300/60/420s); `ctest -L smoke` for quick trunk verification (standalone `.github/workflows/smoke.yml`; `SYMPHONY_BUILD_FULL_TESTS=OFF` still builds only one `test_main.exe`)
+- **CTest layers**: labels `smoke` (4 entries, timeout 30s) / `col_crypto` (1 entry) / `full` (27 functional + internal utils + full, timeout 300/60/420s); `ctest -L smoke` for quick trunk verification (standalone `.github/workflows/smoke.yml`; `SYMPHONY_BUILD_FULL_TESTS=OFF` still builds only one `test_main.exe`)
 - **Parallel isolation**: each CTest `--only <name>` entry uses a dedicated `SYMPHONY_TEST_DIR`, spawning multiple processes of the same `test_main.exe` for conflict-free `ctest -j4`
 - **CI** (`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`):
   - Linux / GCC (with ccache), Windows / MinGW64 and Windows / MSVC 2022 builds with parallel tests (`ctest -j4`); all three chains explicitly verify SymphonyCrypto tests run to completion with no `[SKIP]` (CMake stages `SymphonyCrypto.dll` / `libsymphonycrypto.so`, no column-crypto test skip)
