@@ -158,27 +158,62 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - sqlite3mc 2.8.0（SQLite 3.54.1 内核，已包含在 `3rdparty/` 中，无需额外下载；页层支持 `aes256gcm`/AES-256-GCM-SIV 与旧 `chacha20`）
 - SymphonyCrypto 运行时库（仓库内置预编译模块 `3rdparty/SymphonyCrypto/`，仅列级加密需要，运行时动态加载；CMake 自动复制到输出目录；Linux 预编译 `.so` 依赖 OpenSSL 4 运行时 `libcrypto.so.4`/`libssl.so.4`，CI 通过 `scripts/install_openssl4.sh` 自动构建安装）
 
-### 方式一：使用 CMake 集成（推荐）
+### 方式一：使用 Release 包（推荐）
+
+GitHub Releases（tag `v2.7.0`）提供以下资产与统一 `SHA256SUMS`：
+
+- `SymphonySQLite-2.7.0-linux-x64-gcc.tar.gz`（shared）
+- `SymphonySQLite-2.7.0-linux-x64-gcc-static.tar.gz`（static，独立 `-static` 包）
+- `SymphonySQLite-2.7.0-windows-x64-mingw64.zip`（shared）
+- `SymphonySQLite-2.7.0-windows-x64-msvc.zip`（shared）
+
+解压后目录包含 `include/`、`bin/`、`lib/`、`lib/cmake/SymphonySQLite/`、`LICENSE`、`THIRD-PARTY-NOTICES.md`、`README.md` / `README.en.md` 与 `CHANGELOG.md`。消费者工程使用 CMake package config：
+
+```cmake
+find_package(SymphonySQLite 2.7.0 CONFIG REQUIRED)
+target_link_libraries(your_target PRIVATE SymphonySQLite::SymphonySQLite)
+```
+
+配置示例（按解压路径调整）：
+
+```bash
+cmake -S your_project -B build -DCMAKE_PREFIX_PATH=/path/to/SymphonySQLite-2.7.0-linux-x64-gcc
+```
+
+- **shared 包**：消费者的 `INTERFACE_LINK_LIBRARIES` 不暴露 OpenSSL，不需要手动链接 OpenSSL；运行时按下方“运行时依赖”放置动态库。
+- **static 包**：`SymphonySQLiteConfig.cmake` 会 `find_dependency(OpenSSL)`（Unix 同时 `find_dependency(Threads)`），并导出 `SYMPHONYSQLITE_STATIC_DEFINE`；消费者需提供 OpenSSL 开发库，且在 MinGW/GCC 上使用 C++ 链接器（或显式链接 C++ 运行时），因为静态库由 C++ 实现但对外为 C ABI。
+- **Windows CRT**：MSVC shared 发布包使用动态 CRT（`/MD`，需要 VC++ Redistributable）；手工构建默认 Release 仍为 `/MT`。静态包与手工 Release `/MT` 的消费者必须保持一致的 CRT 配置（README 与包内说明为准）。
+- **运行时库**：Windows 包内 `bin/SymphonyCrypto.dll` 与 `SymphonySQLite.dll` 同目录即可被加载；MinGW 包附带 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`；MSVC 包按构建附带 OpenSSL 运行时 DLL（若构建使用动态 OpenSSL）。Linux 包内 `bin/libsymphonycrypto.so` 需要 OpenSSL 4 运行时（`libcrypto.so.4` / `libssl.so.4`，可用 `scripts/install_openssl4.sh` 或系统包提供）；`libSymphonySQLite.so` 需要 OpenSSL 3 运行时（`libcrypto.so.3` / `libssl.so.3`）与系统 C++ 运行时。
+
+### 方式二：使用 CMake add_subdirectory
 
 ```cmake
 add_subdirectory(path/to/SymphonySQLite)
 target_link_libraries(your_target PRIVATE SymphonySQLite)
 ```
 
-### 方式二：直接编译
+### 方式三：直接编译
 
 ```bash
 git clone https://gitee.com/KingsleyQi/SymphonySQLite.git
 cd SymphonySQLite
 cmake -B build -G "Visual Studio 17 2022"  # Windows
-cmake -B build                              # Linux/macOS
+cmake -B build                              # Linux
 cmake --build build --config Release
 ctest --test-dir build -C Release -j4       # 并行运行全部测试
+# 静态构建（独立构建目录，供 -static 包）：
+cmake -B build-static -DCMAKE_BUILD_TYPE=Release -DSYMPHONY_BUILD_STATIC=ON -DBUILD_TESTS=OFF
+cmake --build build-static -j4
 ```
 
-### 方式三：包管理器（后续支持）
+### 方式四：包管理器（后续支持）
 
 暂未接入，后续将支持 vcpkg / Conan。
+
+### 发布与开发验证说明
+
+- 发布包构建、消费者 smoke、MSVC ASan 与 `/RTC1` 独立验证、Nightly fuzz 预算/corpus/crash issue 流程详见 [`docs/release.md`](docs/release.md)。
+- 持久化格式变更硬规则：列密文 / `.sym` v1/v2/v3 / migration journal / 页密文任一格式变更，必须 **bump 版本 + 提供读旧写新或迁移路径 + 在 `CHANGELOG.md` 的 Compatibility / Data Format 小节高亮**。
 
 ---
 
@@ -384,10 +419,13 @@ sym_db_create_builtin("mydata.db", &db);
 - **CI**（`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`）：
   - Linux / GCC（启用 ccache）、Windows / MinGW64 与 Windows / MSVC 2022 构建并行测试（`ctest -j4`）；三平台显式校验 SymphonyCrypto 测试完整执行且无 `[SKIP]`（CMake 自动 staging `SymphonyCrypto.dll` / `libsymphonycrypto.so`，列加密测试不跳过）
   - Linux ASan + UBSan 动态检测
+  - Windows MSVC 专项：`windows-msvc-asan`（Debug + `/MDd` + `/fsanitize=address`，仅验证 ASan 与 MSVC ABI/CRT，不宣称覆盖 UBSan）与独立 `windows-msvc-rtc`（Debug + `/RTC1`，不与 ASan 混用；`SYMPHONY_MSVC_ASAN` / `SYMPHONY_MSVC_RTC` 默认 OFF，不改变现有 Release `/MT` 产物）
+  - CMake package consumer smoke：Linux shared+static（static 触发 `find_dependency(OpenSSL/Threads)`）、MinGW shared、MSVC shared 均通过独立 consumer 工程 `find_package(SymphonySQLite CONFIG REQUIRED)` 编译链接运行；shared 配置不依赖 OpenSSL/Threads
   - gcovr 覆盖率（产出 `coverage.json` / `coverage.xml` / `coverage/index.html`）；总行覆盖率门槛 80%，PR/push 增量覆盖率门槛 80%（`diff-cover`；本地参考基线：总行 87.7%、生产源码 `src/` 88.4%）
   - 静态分析（Linux）：clang-tidy（`clang-analyzer-*` + `bugprone-*`）与 cppcheck（error/warning）按 `ci/baselines/*.json` baseline 拦截新增严重问题；`scripts/check_versions.py` 校验版本与 API 索引一致性
   - 本地提交门禁（plans/20，详见 [`docs/commit-gates.md`](docs/commit-gates.md)）：`python scripts/setup_hooks.py` 启用 `core.hooksPath=.githooks`；pre-commit 执行 clang-format、`git diff --cached --check`、临时/敏感/私钥文件拦截与版本/API 一致性检查，commit-msg 校验双语 Conventional Commit；pre-push 在约 55s 预算内增量构建 `test_main` + `ctest -L smoke` + 受影响测试组（源码/测试基础设施改动跑全部非聚合 CTest，`SYMPHONY_BUILD_DIR` 可指定构建目录），不提供跳过开关；禁止 `--no-verify`/`--skip-tests`
-  - Nightly（仅 schedule / workflow_dispatch，Linux）：Mull 变异测试 + libFuzzer/ASan fuzz（`.sym` 解析与参数绑定），初期不设硬门槛；`scripts/mull_summary.py` 输出 killed/survived/not_covered/timeout/score 摘要；不含 Windows/macOS 变异/fuzz
+  - Release（`.github/workflows/release.yml`，`v*` tag 或 `workflow_dispatch` dry-run）：Linux GCC shared、Linux GCC static、Windows MinGW64 shared、Windows MSVC shared 四类发布包；自动生成 `SHA256SUMS`、Release notes（CHANGELOG 对应版本节 + Compatibility / Data Format）并上传资产/创建 GitHub Release；包路径/运行时依赖见 [`docs/release.md`](docs/release.md)
+  - Nightly（仅 schedule / workflow_dispatch，Linux）：Mull 变异测试（独立 job 并行）+ libFuzzer/ASan fuzz（4 个 target：`.sym` v1/v2/v3、参数绑定/查询、迁移配置边界、列密文解析）；fuzz 总预算 1800s 按 target 分配，corpus cache/artifact 持久化，crash 输入产物上传并按 `target + stack hash + commit` 去重创建 issue（`issues: write` 仅限 fuzz job）；`scripts/fuzz_ci.py` 输出 JSON 报告/Step Summary，`scripts/mull_summary.py` 输出 killed/survived/not_covered/timeout/score；不含 Windows/macOS 变异/fuzz
   - 构建产物 artifact 上传（链名 + commit sha，保留 7 天）；Doxygen API 文档与 `docs/api_index.json` 打包为 docs artifact（保留 7 天）；push 到 master/main 时通过 GitHub Pages（Source=GitHub Actions）部署 Doxygen HTML 到 `https://codevoyagerkingsley.github.io/SymphonySQLite/`
 - **API 索引**：`python scripts/gen_api_docs.py` 生成 `docs/api_index.json`，`python scripts/query_docs.py <名称>` 查询
 

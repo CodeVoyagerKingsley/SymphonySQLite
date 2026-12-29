@@ -104,11 +104,21 @@ jobs:
   fuzz:
     name: Linux / Fuzz (libFuzzer + ASan)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v4
-      - name: Install Clang, OpenSSL and Ninja
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev clang ninja-build
+      - name: Restore OpenSSL 4 runtime cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/openssl-4.0.2
+          key: openssl-4.0.2-linux-x64-v1
+      - name: Install Clang, OpenSSL, Ninja and Python
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev clang ninja-build build-essential perl python3
+      - name: Install OpenSSL 4 runtime for SymphonyCrypto
+        run: bash scripts/install_openssl4.sh
       - name: Configure fuzz build
         env:
           CC: clang
@@ -126,26 +136,41 @@ jobs:
         run: |
           set -o pipefail
           cmake --build build-fuzz -j4 2>&1 | tee build-fuzz.log
-      - name: Run libFuzzer targets (60s each)
+      - name: Restore fuzz corpus cache
+        uses: actions/cache@v4
+        with:
+          path: corpus
+          key: fuzz-corpus-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-${{ github.ref_name }}-
+            fuzz-corpus-
+      - name: Run libFuzzer targets (30 min total budget)
         run: |
-          mkdir -p artifacts/fuzz corpus/fuzz_sidecar_open corpus/fuzz_query_params
-          SIDECAR_BIN=$(find build-fuzz/bin -type f -name fuzz_sidecar_open | head -n1)
-          QUERY_BIN=$(find build-fuzz/bin -type f -name fuzz_query_params | head -n1)
-          if [ -z "$SIDECAR_BIN" ] || [ -z "$QUERY_BIN" ]; then
-            echo "::error title=Fuzz targets missing::fuzz executables not found"
-            exit 1
-          fi
-          "$SIDECAR_BIN" -max_total_time=60 -print_final_stats=1 \
-            -artifact_prefix=artifacts/fuzz/ corpus/fuzz_sidecar_open
-          "$QUERY_BIN" -max_total_time=60 -print_final_stats=1 \
-            -artifact_prefix=artifacts/fuzz/ corpus/fuzz_query_params
-      - name: Upload fuzz corpus and crash artifacts
+          python3 scripts/fuzz_ci.py run \
+            --build-dir build-fuzz \
+            --corpus-root corpus \
+            --seed-dir fuzz/corpus \
+            --artifact-dir artifacts/fuzz \
+            --log-dir fuzz-logs \
+            --budget-seconds 1800
+      - name: Upload fuzz corpus, crash artifacts and report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-artifacts-${{ github.run_id }}
           path: |
             artifacts/fuzz/
+            fuzz-logs/
+            corpus/
             build-fuzz.log
           if-no-files-found: warn
           retention-days: 14
+      - name: Create deduplicated fuzz crash issues
+        if: failure() && hashFiles('artifacts/fuzz/fuzz-report.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/fuzz_ci.py issues \
+            --report artifacts/fuzz/fuzz-report.json \
+            --commit "$GITHUB_SHA" \
+            --repo "$GITHUB_REPOSITORY"

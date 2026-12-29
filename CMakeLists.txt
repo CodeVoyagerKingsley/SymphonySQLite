@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
 project(SymphonySQLite VERSION 2.7.0 LANGUAGES C CXX)
 
+# plans/21：共享库为默认主产物；静态发布包使用独立构建树 / 独立 -static 资产
+option(SYMPHONY_BUILD_STATIC "Build SymphonySQLite as a static library (separate package build)" OFF)
+# plans/21 Phase 3：Windows 工具链专项开关（默认 OFF，不影响 Release /MT 产物）
+option(SYMPHONY_MSVC_ASAN "Enable MSVC AddressSanitizer in Debug builds (requires /MDd)" OFF)
+option(SYMPHONY_MSVC_RTC "Enable MSVC /RTC1 runtime checks in Debug builds" OFF)
+
 # NEVER-018: 禁止内置密钥仍为 PLACEHOLDER 时构建
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/builtin_keys.h" _SYM_BUILTIN_KEYS_CONTENT)
 if(_SYM_BUILTIN_KEYS_CONTENT MATCHES "PLACEHOLDER")
@@ -73,6 +79,36 @@ if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
 			$<$<CONFIG:MinSizeRel>:/MT>)
 endif()
 
+# plans/21：MSVC ASan 与 /RTC1 为独立 Debug 选项，互斥且不改变默认 Release /MT
+if(SYMPHONY_MSVC_ASAN AND SYMPHONY_MSVC_RTC)
+	message(FATAL_ERROR "SYMPHONY_MSVC_ASAN and SYMPHONY_MSVC_RTC must not be enabled together")
+endif()
+if((SYMPHONY_MSVC_ASAN OR SYMPHONY_MSVC_RTC) AND NOT MSVC)
+	message(FATAL_ERROR "SYMPHONY_MSVC_ASAN / SYMPHONY_MSVC_RTC require MSVC")
+endif()
+if(MSVC AND SYMPHONY_MSVC_ASAN)
+	if(NOT CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "MultiThreadedDebugDLL")
+		message(FATAL_ERROR "SYMPHONY_MSVC_ASAN requires -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDebugDLL")
+	endif()
+	# CMake 的 MSVC Debug 默认包含 /RTC1；ASan 与 /RTC1 互斥，ASan job 单独移除
+	foreach(_sym_lang C CXX)
+		string(REPLACE "/RTC1" "" CMAKE_${_sym_lang}_FLAGS_DEBUG "${CMAKE_${_sym_lang}_FLAGS_DEBUG}")
+	endforeach()
+	add_compile_options("$<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:C,CXX>>:/fsanitize=address>")
+endif()
+if(MSVC AND SYMPHONY_MSVC_RTC)
+	if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+		message(FATAL_ERROR "SYMPHONY_MSVC_RTC requires Debug configuration (/RTC1 is incompatible with optimized Release builds)")
+	endif()
+	if(NOT CMAKE_C_FLAGS_DEBUG MATCHES "/RTC1" OR NOT CMAKE_CXX_FLAGS_DEBUG MATCHES "/RTC1")
+		add_compile_options("$<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:C,CXX>>:/RTC1>")
+	endif()
+endif()
+
+if(NOT WIN32)
+	find_package(Threads REQUIRED)
+endif()
+
 # ---------- 可选特性：列级加密（动态加载 SymphonyCrypto） ----------
 option(SYMPHONY_ENABLE_COL_CRYPTO "Enable column-level crypto via dynamic SymphonyCrypto" ON)
 
@@ -114,11 +150,17 @@ set(LIB_PUBLIC_HEADERS
 		include/ColCryptoAdapter.h
 )
 
-# ---------- 创建共享库 ----------
-add_library(${PROJECT_NAME} SHARED ${LIB_SOURCES})
+# ---------- 创建共享库 / 静态库（plans/21：由独立构建树选择） ----------
+if(SYMPHONY_BUILD_STATIC)
+	add_library(${PROJECT_NAME} STATIC ${LIB_SOURCES})
+	# 静态消费者必须看到 SYMPHONYSQLITE_STATIC_DEFINE，避免 Windows dllimport 修饰
+	target_compile_definitions(${PROJECT_NAME} PUBLIC SYMPHONYSQLITE_STATIC_DEFINE)
+else()
+	add_library(${PROJECT_NAME} SHARED ${LIB_SOURCES})
+endif()
 
 # MinGW: 导出所有符号，确保生成 __imp_ 符号
-if(MINGW)
+if(MINGW AND NOT SYMPHONY_BUILD_STATIC)
 	target_link_options(${PROJECT_NAME} PRIVATE -Wl,--export-all-symbols)
 endif()
 
@@ -236,11 +278,14 @@ if(WIN32)
 else()
 	target_compile_options(${PROJECT_NAME} PRIVATE
 			-Wall -Wextra -Wpedantic
-			-fvisibility=hidden -fPIC
+			-fPIC
 	)
+	if(NOT SYMPHONY_BUILD_STATIC)
+		target_compile_options(${PROJECT_NAME} PRIVATE -fvisibility=hidden)
+	endif()
 	if(UNIX)
 		target_link_libraries(${PROJECT_NAME} PRIVATE
-				pthread dl
+				Threads::Threads ${CMAKE_DL_LIBS}
 		)
 	elseif(MINGW)
 		target_link_libraries(${PROJECT_NAME} PRIVATE
@@ -251,15 +296,20 @@ endif()
 
 # ---------- 符号可见性与导出头 ----------
 set_target_properties(${PROJECT_NAME} PROPERTIES
-		VERSION ${PROJECT_VERSION}
-		SOVERSION 1
-		CXX_VISIBILITY_PRESET hidden
-		VISIBILITY_INLINES_HIDDEN ON
 		OUTPUT_NAME ${PROJECT_NAME}
 		DEBUG_POSTFIX ""
 		RUNTIME_OUTPUT_NAME ${PROJECT_NAME}
 		ARCHIVE_OUTPUT_NAME ${PROJECT_NAME}
 )
+if(NOT SYMPHONY_BUILD_STATIC)
+	# plans/21：SOVERSION 与 SemVer 主版本（2.x）一致；shared 保持隐藏默认可见性
+	set_target_properties(${PROJECT_NAME} PROPERTIES
+			VERSION ${PROJECT_VERSION}
+			SOVERSION ${PROJECT_VERSION_MAJOR}
+			CXX_VISIBILITY_PRESET hidden
+			VISIBILITY_INLINES_HIDDEN ON
+	)
+endif()
 
 # 自动生成导出头（直接放在 include/ 下）
 include(GenerateExportHeader)
@@ -284,23 +334,50 @@ if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/version.rc.in")
 endif()
 
 # ============================================================
-# 安装规则
+# 安装规则与 CMake package config（plans/21）
 # ============================================================
 install(TARGETS ${PROJECT_NAME}
 		EXPORT ${PROJECT_NAME}Targets
 		LIBRARY DESTINATION lib
 		ARCHIVE DESTINATION lib
 		RUNTIME DESTINATION bin
-		INCLUDES DESTINATION include
 )
 
-# 安装 include 目录下所有文件
-install(DIRECTORY include/ DESTINATION include)
+# 只安装公共头（SymphonySQLite.h / SymColCrypto.h / 生成的 Export 与 version 头）
+install(FILES
+		${CMAKE_CURRENT_SOURCE_DIR}/include/SymphonySQLite.h
+		${CMAKE_CURRENT_SOURCE_DIR}/include/SymColCrypto.h
+		${CMAKE_CURRENT_BINARY_DIR}/include/SymphonySQLiteExport.h
+		${CMAKE_CURRENT_BINARY_DIR}/include/version.h
+		DESTINATION include
+)
 
+include(CMakePackageConfigHelpers)
+set(SYMPHONY_CMAKE_INSTALL_DIR "lib/cmake/${PROJECT_NAME}")
+if(SYMPHONY_BUILD_STATIC)
+	set(SYMPHONY_PACKAGE_STATIC TRUE)
+else()
+	set(SYMPHONY_PACKAGE_STATIC FALSE)
+endif()
+configure_package_config_file(
+		"${CMAKE_CURRENT_SOURCE_DIR}/cmake/${PROJECT_NAME}Config.cmake.in"
+		"${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}Config.cmake"
+		INSTALL_DESTINATION "${SYMPHONY_CMAKE_INSTALL_DIR}"
+)
+write_basic_package_version_file(
+		"${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
+		VERSION ${PROJECT_VERSION}
+		COMPATIBILITY SameMajorVersion
+)
 install(EXPORT ${PROJECT_NAME}Targets
 		FILE ${PROJECT_NAME}Targets.cmake
 		NAMESPACE ${PROJECT_NAME}::
-		DESTINATION lib/cmake/${PROJECT_NAME}
+		DESTINATION "${SYMPHONY_CMAKE_INSTALL_DIR}"
+)
+install(FILES
+		"${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}Config.cmake"
+		"${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
+		DESTINATION "${SYMPHONY_CMAKE_INSTALL_DIR}"
 )
 
 # ============================================================
@@ -329,7 +406,7 @@ if(BUILD_TESTS)
 			)
 		else()
 			if(UNIX)
-				target_link_libraries(${tgt} PRIVATE pthread dl)
+				target_link_libraries(${tgt} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 			elseif(MINGW)
 				target_link_libraries(${tgt} PRIVATE pthread bcrypt)
 				target_link_options(${tgt} PRIVATE -Wl,--enable-auto-import)
@@ -501,7 +578,7 @@ if(BUILD_EXAMPLES)
 		)
 	else()
 		if(UNIX)
-			target_link_libraries(column_crypto_example PRIVATE pthread dl)
+			target_link_libraries(column_crypto_example PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 		elseif(MINGW)
 			target_link_libraries(column_crypto_example PRIVATE pthread bcrypt)
 			target_link_options(column_crypto_example PRIVATE -Wl,--enable-auto-import)
@@ -526,7 +603,7 @@ if(BUILD_FUZZERS)
 			-g
 	)
 	target_link_options(${PROJECT_NAME} PRIVATE -fsanitize=fuzzer-no-link,address)
-	foreach(fuzz_target fuzz_sidecar_open fuzz_query_params)
+	foreach(fuzz_target fuzz_sidecar_open fuzz_query_params fuzz_migration_config fuzz_col_ciphertext)
 		add_executable(${fuzz_target} fuzz/${fuzz_target}.cpp)
 		target_link_libraries(${fuzz_target} PRIVATE ${PROJECT_NAME})
 		target_include_directories(${fuzz_target} PRIVATE
@@ -540,7 +617,7 @@ if(BUILD_FUZZERS)
 		)
 		target_link_options(${fuzz_target} PRIVATE -fsanitize=fuzzer,address)
 		if(UNIX)
-			target_link_libraries(${fuzz_target} PRIVATE pthread dl)
+			target_link_libraries(${fuzz_target} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 		endif()
 		set_target_properties(${fuzz_target} PROPERTIES
 				RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
@@ -573,7 +650,7 @@ if(BUILD_KEYGEN)
 	else()
 		target_link_libraries(SymphonyKeygen PRIVATE OpenSSL::Crypto)
 		if(UNIX)
-			target_link_libraries(SymphonyKeygen PRIVATE pthread dl)
+			target_link_libraries(SymphonyKeygen PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 		endif()
 	endif()
 	set_target_properties(SymphonyKeygen PROPERTIES

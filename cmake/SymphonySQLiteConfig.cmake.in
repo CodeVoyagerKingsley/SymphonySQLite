@@ -1,0 +1,15 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+if(@SYMPHONY_PACKAGE_STATIC@)
+    # Static package: consumers link OpenSSL (and Threads on Unix) transitively.
+    find_dependency(OpenSSL)
+    if(UNIX)
+        find_dependency(Threads)
+    endif()
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/@PROJECT_NAME@Targets.cmake")
+
+check_required_components(@PROJECT_NAME@)

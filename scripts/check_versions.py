@@ -43,6 +43,10 @@ def main() -> int:
     version = m.group(1)
     errors = []
 
+    # SOVERSION 必须跟随 SemVer 主版本（plans/21）
+    if not re.search(r"SOVERSION\s+\$\{PROJECT_VERSION_MAJOR\}", cmake):
+        errors.append("CMakeLists.txt SOVERSION must track PROJECT_VERSION_MAJOR")
+
     # version.h.in / version.rc.in 不得硬编码版本号
     version_h = (ROOT / "version.h.in").read_text(encoding="utf-8", errors="replace")
     if "@PROJECT_VERSION@" not in version_h:

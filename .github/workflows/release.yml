@@ -1,0 +1,278 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, e.g. v2.7.0 (required when publish=true)'
+        required: false
+        default: ''
+      publish:
+        description: 'Create/update GitHub Release (false = dry-run build + checksums only)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux-gcc:
+    name: Release / Linux GCC / shared
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore OpenSSL 4 runtime cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/openssl-4.0.2
+          key: openssl-4.0.2-linux-x64-v1
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev build-essential python3
+      - name: Install OpenSSL 4 runtime for SymphonyCrypto
+        run: bash scripts/install_openssl4.sh
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j4
+      - name: Test (non-aggregate CTest)
+        run: ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-on-failure
+      - name: Install and consumer smoke (shared)
+        run: |
+          set -euo pipefail
+          cmake --install build --prefix "$PWD/stage"
+          python3 scripts/test_cmake_package.py --prefix "$PWD/stage" \
+            --build-dir "$PWD/consumer-shared" --mode shared --config Release
+      - name: Package shared archive
+        run: |
+          python3 scripts/package_release.py --platform linux-x64-gcc \
+            --stage "$PWD/stage" --output-dir "$PWD/dist" --format tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x64-gcc
+          path: dist/*.tar.gz
+          retention-days: 14
+
+  linux-gcc-static:
+    name: Release / Linux GCC / static
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev build-essential python3
+      - name: Configure static build
+        run: >-
+          cmake -S . -B build-static -DCMAKE_BUILD_TYPE=Release
+          -DSYMPHONY_BUILD_STATIC=ON -DBUILD_TESTS=OFF -DBUILD_KEYGEN=OFF
+      - name: Build static library
+        run: cmake --build build-static -j4
+      - name: Install and consumer smoke (static)
+        run: |
+          set -euo pipefail
+          cmake --install build-static --prefix "$PWD/stage-static"
+          python3 scripts/test_cmake_package.py --prefix "$PWD/stage-static" \
+            --build-dir "$PWD/consumer-static" --mode static --config Release
+      - name: Package static archive
+        run: |
+          python3 scripts/package_release.py --platform linux-x64-gcc-static \
+            --stage "$PWD/stage-static" --output-dir "$PWD/dist" --format tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x64-gcc-static
+          path: dist/*.tar.gz
+          retention-days: 14
+
+  windows-mingw64:
+    name: Release / Windows MinGW64 / shared
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-openssl
+            mingw-w64-x86_64-python
+      - name: Configure
+        run: |
+          OPENSSL_ROOT="$(cygpath -m "$(dirname "$(dirname "$(command -v gcc)")")")"
+          echo "OpenSSL root: $OPENSSL_ROOT"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT"
+      - name: Build
+        run: cmake --build build -j4
+      - name: Test (non-aggregate CTest)
+        run: ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-on-failure
+      - name: Install, bundle MinGW runtime DLLs, consumer smoke
+        run: |
+          set -euo pipefail
+          STAGE_POSIX="$PWD/stage"
+          STAGE="$(cygpath -m "$STAGE_POSIX")"
+          CONSUMER="$(cygpath -m "$PWD/consumer-shared")"
+          cmake --install build --prefix "$STAGE"
+          GCC_DIR="$(dirname "$(command -v gcc)")"
+          for dll in libstdc++-6.dll libgcc_s_seh-1.dll libwinpthread-1.dll; do
+            if [ -f "$GCC_DIR/$dll" ]; then
+              cp -f "$GCC_DIR/$dll" "$STAGE_POSIX/bin/$dll"
+            fi
+          done
+          python scripts/test_cmake_package.py --prefix "$STAGE" \
+            --build-dir "$CONSUMER" --mode shared --generator Ninja --config Release
+      - name: Package shared archive
+        run: |
+          python scripts/package_release.py --platform windows-x64-mingw64 \
+            --stage "$(cygpath -m "$PWD/stage")" --output-dir "$(cygpath -m "$PWD/dist")" --format zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64-mingw64
+          path: dist/*.zip
+          retention-days: 14
+
+  windows-msvc:
+    name: Release / Windows MSVC 2022 / shared
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Locate OpenSSL
+        id: openssl
+        shell: pwsh
+        run: |
+          $roots = @(
+            "C:\Program Files\OpenSSL",
+            "C:\Program Files\OpenSSL-Win64",
+            "C:\OpenSSL-Win64"
+          )
+          $root = $roots | Where-Object { Test-Path (Join-Path $_ "include\openssl\evp.h") } | Select-Object -First 1
+          if (-not $root) {
+            choco install openssl -y --no-progress
+            $extra = Get-ChildItem "C:\Program Files" -Directory -Filter "OpenSSL*" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+            $root = @($roots + $extra) | Select-Object -Unique | Where-Object { Test-Path (Join-Path $_ "include\openssl\evp.h") } | Select-Object -First 1
+          }
+          if (-not $root) { throw "OpenSSL root with include/openssl/evp.h not found" }
+          Write-Host "Using OpenSSL root: $root"
+          "root=$root" >> $env:GITHUB_OUTPUT
+          "$root\bin" >> $env:GITHUB_PATH
+      - name: Configure
+        run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          -DOPENSSL_ROOT_DIR="${{ steps.openssl.outputs.root }}"
+          -DOPENSSL_USE_STATIC_LIBS=FALSE
+          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --config Release -j4 2>&1 | Tee-Object -FilePath build.log
+          exit $LASTEXITCODE
+      - name: Test (non-aggregate CTest)
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release -j4 -E "^SymphonySQLiteTests$" --output-on-failure 2>&1 | Tee-Object -FilePath ctest.log
+          exit $LASTEXITCODE
+      - name: Install, bundle OpenSSL runtime DLLs, consumer smoke
+        shell: pwsh
+        run: |
+          $stage = Join-Path $PWD "stage"
+          $consumer = Join-Path $PWD "consumer-shared"
+          cmake --install build --config Release --prefix "$stage"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cryptoDll = Get-ChildItem "${{ steps.openssl.outputs.root }}\bin" -Filter "libcrypto*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $cryptoDll) { throw "libcrypto*.dll not found under OpenSSL bin directory" }
+          Copy-Item $cryptoDll.FullName -Destination (Join-Path $stage "bin") -Force
+          Get-ChildItem "${{ steps.openssl.outputs.root }}\bin" -Filter "libssl*.dll" -ErrorAction SilentlyContinue |
+            Copy-Item -Destination (Join-Path $stage "bin") -Force
+          python scripts/test_cmake_package.py --prefix "$stage" --build-dir "$consumer" `
+            --mode shared --generator "Visual Studio 17 2022" --architecture x64 --config Release `
+            --define "CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
+          exit $LASTEXITCODE
+      - name: Package shared archive
+        shell: pwsh
+        run: |
+          python scripts/package_release.py --platform windows-x64-msvc `
+            --stage (Join-Path $PWD "stage") --output-dir (Join-Path $PWD "dist") --format zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64-msvc
+          path: dist/*.zip
+          retention-days: 14
+
+  release:
+    name: Release / checksums & GitHub Release
+    needs: [linux-gcc, linux-gcc-static, windows-mingw64, windows-msvc]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -maxdepth 1 -type f \( -name '*.zip' -o -name '*.tar.gz' \) -printf '%f\n' | sort | while IFS= read -r f; do
+            sha256sum "$f"
+          done > SHA256SUMS
+          cat SHA256SUMS
+      - name: Generate release notes
+        run: python3 scripts/release_notes.py --output release-notes.md
+      - name: Verify release assets and checksums
+        run: python3 scripts/verify_release_assets.py --dist-dir dist
+      - name: Upload checksums and release notes artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums-${{ github.run_id }}
+          path: |
+            dist/SHA256SUMS
+            release-notes.md
+          retention-days: 14
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then
+            echo "::error title=Release tag missing::workflow_dispatch publish=true requires the tag input"
+            exit 1
+          fi
+          VERSION="$(sed -n 's/^project(SymphonySQLite VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -n1)"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error title=Release tag/version mismatch::tag=$TAG CMake VERSION=$VERSION"
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "SymphonySQLite $TAG" \
+              --notes-file release-notes.md --target "$GITHUB_SHA"
+          fi
+      - name: Release dry-run summary
+        if: github.event_name == 'workflow_dispatch' && inputs.publish != true
+        run: |
+          {
+            echo "## Release dry-run"
+            echo "- Version: $(sed -n 's/^project(SymphonySQLite VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -n1)"
+            echo '- GitHub Release publishing skipped (`publish=false`)'
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

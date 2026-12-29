@@ -157,27 +157,62 @@ Core module description:
 - sqlite3mc 2.8.0 (SQLite 3.54.1 core, included in `3rdparty/`, no additional download required; page layer supports `aes256gcm`/AES-256-GCM-SIV and legacy `chacha20`)
 - SymphonyCrypto runtime library (bundled prebuilt module in `3rdparty/SymphonyCrypto/`, required only for column-level crypto, loaded dynamically at runtime; CMake copies it next to build outputs; the prebuilt Linux `.so` requires the OpenSSL 4 runtime `libcrypto.so.4`/`libssl.so.4`, which CI builds and installs via `scripts/install_openssl4.sh`)
 
-### Method 1: CMake Integration (Recommended)
+### Method 1: Release Packages (Recommended)
+
+GitHub Releases (tag `v2.7.0`) publish these assets plus a unified `SHA256SUMS`:
+
+- `SymphonySQLite-2.7.0-linux-x64-gcc.tar.gz` (shared)
+- `SymphonySQLite-2.7.0-linux-x64-gcc-static.tar.gz` (static, separate `-static` package)
+- `SymphonySQLite-2.7.0-windows-x64-mingw64.zip` (shared)
+- `SymphonySQLite-2.7.0-windows-x64-msvc.zip` (shared)
+
+Archives contain `include/`, `bin/`, `lib/`, `lib/cmake/SymphonySQLite/`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, `README.md` / `README.en.md` and `CHANGELOG.md`. Consumer projects use the CMake package config:
+
+```cmake
+find_package(SymphonySQLite 2.7.0 CONFIG REQUIRED)
+target_link_libraries(your_target PRIVATE SymphonySQLite::SymphonySQLite)
+```
+
+Example configure command:
+
+```bash
+cmake -S your_project -B build -DCMAKE_PREFIX_PATH=/path/to/SymphonySQLite-2.7.0-linux-x64-gcc
+```
+
+- **Shared packages**: the consumer `INTERFACE_LINK_LIBRARIES` does not expose OpenSSL, so no manual OpenSSL link is required; place runtime libraries as described in Runtime dependencies below.
+- **Static package**: `SymphonySQLiteConfig.cmake` calls `find_dependency(OpenSSL)` (and `find_dependency(Threads)` on Unix) and exports `SYMPHONYSQLITE_STATIC_DEFINE`; consumers must provide OpenSSL development libraries and, on MinGW/GCC, link with the C++ driver (or explicitly link the C++ runtime) because the implementation is C++ behind a C ABI.
+- **Windows CRT**: the MSVC shared package uses the dynamic CRT (`/MD`, requires VC++ Redistributable); a manual default Release build still uses `/MT`. Static packages and manual Release `/MT` consumers must use matching CRT settings.
+- **Runtime libraries**: on Windows keep `bin/SymphonyCrypto.dll` next to `SymphonySQLite.dll` (or on `PATH`); MinGW packages bundle `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`; MSVC packages bundle OpenSSL runtime DLLs when built with dynamic OpenSSL. On Linux `bin/libsymphonycrypto.so` requires the OpenSSL 4 runtime (`libcrypto.so.4` / `libssl.so.4`, provided by `scripts/install_openssl4.sh` or system packages), while `libSymphonySQLite.so` requires the OpenSSL 3 runtime (`libcrypto.so.3` / `libssl.so.3`) and the system C++ runtime.
+
+### Method 2: CMake add_subdirectory
 
 ```cmake
 add_subdirectory(path/to/SymphonySQLite)
 target_link_libraries(your_target PRIVATE SymphonySQLite)
 ```
 
-### Method 2: Direct Build
+### Method 3: Direct Build
 
 ```bash
 git clone https://gitee.com/KingsleyQi/SymphonySQLite.git
 cd SymphonySQLite
 cmake -B build -G "Visual Studio 17 2022"  # Windows
-cmake -B build                              # Linux/macOS
+cmake -B build                              # Linux
 cmake --build build --config Release
 ctest --test-dir build -C Release -j4       # Run all tests in parallel
+# Static build (separate build tree for -static packages):
+cmake -B build-static -DCMAKE_BUILD_TYPE=Release -DSYMPHONY_BUILD_STATIC=ON -DBUILD_TESTS=OFF
+cmake --build build-static -j4
 ```
 
-### Method 3: Package Manager (Coming Soon)
+### Method 4: Package Manager (Coming Soon)
 
 vcpkg / Conan support is planned.
+
+### Release and Development Verification Notes
+
+- Release workflow, consumer smoke tests, independent MSVC ASan and `/RTC1` jobs, and Nightly fuzz budget/corpus/crash issue handling are documented in [`docs/release.md`](docs/release.md).
+- Persistent format hard rule: any change to column ciphertext / `.sym` v1/v2/v3 / migration journal / page ciphertext must **bump the version + provide a read-old/write-new or migration path + highlight it in the `Compatibility / Data Format` section of `CHANGELOG.md`**.
 
 ---
 
@@ -383,10 +418,13 @@ Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
 - **CI** (`.github/workflows/ci.yml` + `.github/workflows/smoke.yml` + `.github/workflows/nightly.yml`):
   - Linux / GCC (with ccache), Windows / MinGW64 and Windows / MSVC 2022 builds with parallel tests (`ctest -j4`); all three chains explicitly verify SymphonyCrypto tests run to completion with no `[SKIP]` (CMake stages `SymphonyCrypto.dll` / `libsymphonycrypto.so`, no column-crypto test skip)
   - Linux ASan + UBSan
+  - Windows MSVC dedicated jobs: `windows-msvc-asan` (Debug + `/MDd` + `/fsanitize=address`; verifies ASan and MSVC ABI/CRT only, not UBSan) and separate `windows-msvc-rtc` (Debug + `/RTC1`, never combined with ASan; `SYMPHONY_MSVC_ASAN` / `SYMPHONY_MSVC_RTC` default OFF and do not change existing Release `/MT` artifacts)
+  - CMake package consumer smoke: Linux shared+static (`find_dependency(OpenSSL/Threads)` for static), MinGW shared and MSVC shared build/link/run standalone consumers via `find_package(SymphonySQLite CONFIG REQUIRED)`; shared configuration does not require OpenSSL/Threads
   - gcovr coverage (produces `coverage.json` / `coverage.xml` / `coverage/index.html`); 80% total line coverage gate and 80% PR/push diff coverage gate (`diff-cover`; local reference baseline: 87.7% total, 88.4% production `src/`)
   - Static analysis (Linux): clang-tidy (`clang-analyzer-*` + `bugprone-*`) and cppcheck (error/warning) compared against `ci/baselines/*.json` to block only new serious findings; `scripts/check_versions.py` validates version and API index consistency
   - Local commit gates (plans/20, see [`docs/commit-gates.md`](docs/commit-gates.md)): `python scripts/setup_hooks.py` enables `core.hooksPath=.githooks`; pre-commit runs clang-format, `git diff --cached --check`, blocks temporary/sensitive/private-key files and checks version/API consistency, commit-msg validates bilingual Conventional Commits; pre-push incrementally builds `test_main` + runs `ctest -L smoke` + affected groups within a ~55s budget (full non-aggregate CTest for source/infra changes; `SYMPHONY_BUILD_DIR` selects the build dir), with no skip switch; `--no-verify`/`--skip-tests` are forbidden
-  - Nightly (schedule / workflow_dispatch only, Linux): Mull mutation testing + libFuzzer/ASan fuzzing (`.sym` parser and parameter binding), no hard gate initially; `scripts/mull_summary.py` prints killed/survived/not_covered/timeout/score summary; no Windows/macOS mutation or fuzzing
+  - Release (`.github/workflows/release.yml`, `v*` tag or `workflow_dispatch` dry-run): Linux GCC shared, Linux GCC static, Windows MinGW64 shared and Windows MSVC shared packages; generates `SHA256SUMS`, release notes (matching CHANGELOG section + Compatibility / Data Format) and uploads assets / creates GitHub Release; package layout and runtime dependencies are in [`docs/release.md`](docs/release.md)
+  - Nightly (schedule / workflow_dispatch only, Linux): Mull mutation testing (separate parallel job) + libFuzzer/ASan fuzzing (4 targets: `.sym` v1/v2/v3, parameter binding/query, migration config boundaries, column ciphertext parsing); 1800s total fuzz budget split across targets, persistent corpus cache/artifacts, crash inputs uploaded and deduplicated issues created by `target + stack hash + commit` (`issues: write` scoped to the fuzz job); `scripts/fuzz_ci.py` writes JSON report/Step Summary and `scripts/mull_summary.py` prints killed/survived/not_covered/timeout/score summary; no Windows/macOS mutation or fuzzing
   - Build artifacts uploaded per chain (chain name + commit sha, 7-day retention); Doxygen API documentation and `docs/api_index.json` uploaded as docs artifact (7-day retention); on push to master/main, Doxygen HTML is deployed to GitHub Pages (Source=GitHub Actions) at `https://codevoyagerkingsley.github.io/SymphonySQLite/`
 - **API index**: `python scripts/gen_api_docs.py` generates `docs/api_index.json`; `python scripts/query_docs.py <name>` queries it
 

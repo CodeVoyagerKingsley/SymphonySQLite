@@ -55,7 +55,7 @@ Time:       16.40s
 
 ## 3. CI 集成
 
-- `ci.yml`（7 job）与 `smoke.yml`（2 平台）均已在 `push` 与 `pull_request` 触发；Nightly（仅 schedule/manual）不作为每次提交门禁。
+- `ci.yml`（核心 7 job + `windows-msvc-asan` / `windows-msvc-rtc` 两个 Windows 专项 job）与 `smoke.yml`（2 平台）均已在 `push` 与 `pull_request` 触发；Release workflow 由 `v*` tag 或手动 dry-run 触发；Nightly（仅 schedule/manual）不作为每次提交门禁。详见 [`docs/release.md`](release.md)。
 - 所有 CTest 调用增加 `--output-junit`（`junit.xml` / `crypto-junit.xml`）；失败日志/JUnit/`test_main.log` 通过 `actions/upload-artifact` 保存（`if: always()`）。
 - `scripts/ci_test_summary.py` 解析 JUnit、结构化 `=== FAILURES ===`/`=== SUMMARY ===`、sanitizer 与 harness 标记，输出：
   - `GITHUB_STEP_SUMMARY` 精简汇总 + 失败详情；
@@ -72,6 +72,8 @@ Time:       16.40s
      - `Linux / GCC / Release`
      - `Windows / MinGW64 / Release`
      - `Windows / MSVC 2022 (x64)`
+     - `Windows / MSVC 2022 ASan`
+     - `Windows / MSVC 2022 RTC1 (Debug)`
      - `Linux / ASan + UBSan`
      - `Linux / Coverage (gcovr)`
      - `Linux / Static Analysis (clang-tidy + cppcheck)`
