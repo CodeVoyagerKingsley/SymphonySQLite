@@ -29,9 +29,7 @@ static void test_assert_impl(int condition, const char *expr, const char *msg, c
         sym_test_report_pass(file, line, msg);
     } else {
         g_failed++;
-        char context[256];
-        snprintf(context, sizeof(context), "assert(%s)", expr ? expr : "?");
-        sym_test_report_fail(file, line, msg, context, "true", "false");
+        sym_test_report_fail(file, line, msg, expr ? expr : "?", "true", "false");
     }
 }
 

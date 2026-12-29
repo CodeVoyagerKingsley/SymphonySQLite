@@ -161,7 +161,7 @@ std::string sanitizeField(const char *raw) {
         return clean;
 
     size_t keep = kLongPreviewBytes;
-    while (keep > 0 && (static_cast<unsigned char>(clean[keep]) & 0xC0) == 0x80) {
+    while (keep > 0 && (static_cast<unsigned int>(static_cast<unsigned char>(clean[keep])) & 0xC0u) == 0x80u) {
         keep--;
     }
     char suffix[96];
