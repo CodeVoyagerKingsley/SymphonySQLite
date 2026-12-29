@@ -182,7 +182,7 @@ cmake -S your_project -B build -DCMAKE_PREFIX_PATH=/path/to/SymphonySQLite-2.7.0
 
 - **shared 包**：消费者的 `INTERFACE_LINK_LIBRARIES` 不暴露 OpenSSL，不需要手动链接 OpenSSL；运行时按下方“运行时依赖”放置动态库。
 - **static 包**：`SymphonySQLiteConfig.cmake` 会 `find_dependency(OpenSSL)`（Unix 同时 `find_dependency(Threads)`），并导出 `SYMPHONYSQLITE_STATIC_DEFINE`；消费者需提供 OpenSSL 开发库，且在 MinGW/GCC 上使用 C++ 链接器（或显式链接 C++ 运行时），因为静态库由 C++ 实现但对外为 C ABI。
-- **Windows CRT**：MSVC shared 发布包使用动态 CRT（`/MD`，需要 VC++ Redistributable）；手工构建默认 Release 仍为 `/MT`。静态包与手工 Release `/MT` 的消费者必须保持一致的 CRT 配置（README 与包内说明为准）。
+- **Windows CRT**：MSVC shared 发布包使用动态 CRT（`/MD`，需要 VC++ Redistributable）；手工构建默认 Release 仍为 `/MT`。静态包与手工 Release `/MT` 的消费者必须保持一致的 CRT 配置（README 与包内说明为准）。公共头含 UTF-8 中文注释，MSVC CMake 消费者会通过导出 target 自动获得 `/utf-8`；脱离 CMake 手工编译时请显式添加 `/utf-8`。
 - **运行时库**：Windows 包内 `bin/SymphonyCrypto.dll` 与 `SymphonySQLite.dll` 同目录即可被加载；MinGW 包附带 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`；MSVC 包按构建附带 OpenSSL 运行时 DLL（若构建使用动态 OpenSSL）。Linux 包内 `bin/libsymphonycrypto.so` 需要 OpenSSL 4 运行时（`libcrypto.so.4` / `libssl.so.4`，可用 `scripts/install_openssl4.sh` 或系统包提供）；`libSymphonySQLite.so` 需要 OpenSSL 3 运行时（`libcrypto.so.3` / `libssl.so.3`）与系统 C++ 运行时。
 
 ### 方式二：使用 CMake add_subdirectory

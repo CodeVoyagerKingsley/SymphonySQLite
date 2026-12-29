@@ -124,6 +124,7 @@ jobs:
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-ninja
             mingw-w64-x86_64-openssl
+            mingw-w64-x86_64-python
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
@@ -344,18 +345,6 @@ jobs:
           Write-Host "Using OpenSSL root: $root"
           "root=$root" >> $env:GITHUB_OUTPUT
           "$root\bin" >> $env:GITHUB_PATH
-      - name: Locate MSVC AddressSanitizer runtime
-        id: asan
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsRoot = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vsRoot) { throw "Visual Studio installation not found" }
-          $runtime = Get-ChildItem -Path (Join-Path $vsRoot "VC\Tools\MSVC") -Recurse -Filter "clang_rt.asan_dynamic-x86_64.dll" -File -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $runtime) { throw "clang_rt.asan_dynamic-x86_64.dll not found under $vsRoot" }
-          Write-Host "Using ASan runtime: $($runtime.FullName)"
-          "path=$($runtime.FullName)" >> $env:GITHUB_OUTPUT
-          "$($runtime.Directory.FullName)" >> $env:GITHUB_PATH
       - name: Configure (MSVC ASan, Debug /MDd)
         run: >-
           cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug
@@ -368,13 +357,20 @@ jobs:
         run: |
           cmake --build build-asan --config Debug -j4 2>&1 | Tee-Object -FilePath build-asan.log
           exit $LASTEXITCODE
-      - name: Stage ASan runtime next to test executable
+      - name: Stage matching ASan runtime next to test executable
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Path "build-asan" -Recurse -Filter "test_main.exe" -File | Select-Object -First 1
           if (-not $exe) { throw "test_main.exe not found under build-asan" }
-          Copy-Item "${{ steps.asan.outputs.path }}" -Destination $exe.Directory.FullName -Force
-          Write-Host "Copied ASan runtime next to $($exe.FullName)"
+          $compilerFile = Get-ChildItem -Path "build-asan\CMakeFiles" -Recurse -Filter "CMakeCXXCompiler.cmake" -File | Select-Object -First 1
+          if (-not $compilerFile) { throw "CMakeCXXCompiler.cmake not found under build-asan" }
+          $clLine = Get-Content $compilerFile.FullName | Select-String -Pattern '^set\(CMAKE_CXX_COMPILER "(.+?)"\)' | Select-Object -First 1
+          if (-not $clLine) { throw "CMAKE_CXX_COMPILER not found in $($compilerFile.FullName)" }
+          $clPath = $clLine.Matches[0].Groups[1].Value
+          $asan = Join-Path (Split-Path $clPath -Parent) "clang_rt.asan_dynamic-x86_64.dll"
+          if (-not (Test-Path $asan)) { throw "Matching ASan runtime not found next to cl.exe: $asan" }
+          Copy-Item $asan -Destination $exe.Directory.FullName -Force
+          Write-Host "Copied matching ASan runtime $asan next to $($exe.FullName)"
       - name: Parallel tests under MSVC ASan
         shell: pwsh
         env:

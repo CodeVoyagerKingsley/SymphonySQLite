@@ -47,7 +47,7 @@ target_link_libraries(app PRIVATE SymphonySQLite::SymphonySQLite)
 
 - **shared 包**：库以 `PRIVATE` 链接 OpenSSL/Threads，`SymphonySQLiteConfig.cmake` 不调用 `find_dependency`；consumer smoke 通过 `-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE` / `-DCMAKE_DISABLE_FIND_PACKAGE_Threads=TRUE` 显式证明下游无需查找 OpenSSL/Threads。
 - **static 包**：`SYMPHONY_BUILD_STATIC=ON` 使用独立构建树；目标以 `PUBLIC` 定义 `SYMPHONYSQLITE_STATIC_DEFINE`，Config 模板对静态包调用 `find_dependency(OpenSSL)`（Unix 同时 `find_dependency(Threads)`）。MinGW/GCC 下 C ABI 消费者需使用 C++ 链接器或显式链接 C++ 运行时。
-- **Windows CRT**：手工构建默认 Debug `/MDd`、Release `/MT`；CI 的 MSVC shared 与 Release MSVC 包覆盖为 `/MD`（动态 CRT，需要 VC++ Redistributable）。静态包消费者应与库使用匹配的 CRT。
+- **Windows CRT**：手工构建默认 Debug `/MDd`、Release `/MT`；CI 的 MSVC shared 与 Release MSVC 包覆盖为 `/MD`（动态 CRT，需要 VC++ Redistributable）。静态包消费者应与库使用匹配的 CRT。公共头含 UTF-8 中文注释，导出 target 在 MSVC 上自动传递 `/utf-8`；脱离 CMake 手工编译须显式加 `/utf-8`。
 - **运行时依赖**：
   - Windows：`SymphonyCrypto.dll` 在 `SymphonySQLite.dll` 同目录或 `PATH`；MinGW 包附带 `libstdc++-6.dll`/`libgcc_s_seh-1.dll`/`libwinpthread-1.dll`；MSVC 动态 OpenSSL 包附带 `libcrypto*.dll`/`libssl*.dll`。
   - Linux：`libSymphonySQLite.so` 依赖 OpenSSL 3 运行时；`libsymphonycrypto.so` 依赖 OpenSSL 4 运行时 `libcrypto.so.4`/`libssl.so.4`（`scripts/install_openssl4.sh` 可构建安装到 `/usr/local/openssl-4.0.2/lib64`）。
@@ -71,7 +71,7 @@ python scripts/test_cmake_package.py --prefix /tmp/symphony-stage --build-dir /t
 | `SYMPHONY_MSVC_ASAN=ON` | Debug 配置追加 `/fsanitize=address`；强制要求 `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDebugDLL`（`/MDd`），并移除 Debug 默认 `/RTC1` | 仅 MSVC；验证 ASan 与 MSVC ABI/CRT 运行，**不宣称覆盖 UBSan**；与 `/RTC1` 互斥 |
 | `SYMPHONY_MSVC_RTC=ON` | Debug 配置追加 `/RTC1`（`/RTC1` 不能与优化 Release 或 ASan 混用） | 独立 `windows-msvc-rtc` job，仅 Debug 核心测试；与 ASan job 分离 |
 
-`windows-msvc-asan` job 会定位 VS 安装目录中的 `clang_rt.asan_dynamic-x86_64.dll`，复制到 `build-asan/bin/Debug` 后以 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1` 运行 33 项非聚合 CTest。`windows-msvc-rtc` job 运行核心测试集合（不包含 100ms 计时阈值组，避免 `/RTC1` 插桩干扰计时断言），结果单独归档日志/JUnit。
+`windows-msvc-asan` job 根据 CMake 实际使用的 `cl.exe` 路径选择同版本 `clang_rt.asan_dynamic-x86_64.dll`（避免多工具集下误选旧版 runtime 导致入口点不匹配），复制到 `test_main.exe` 同目录后以 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1` 运行 33 项非聚合 CTest。`windows-msvc-rtc` job 运行核心测试集合（不包含 100ms 计时阈值组，避免 `/RTC1` 插桩干扰计时断言），结果单独归档日志/JUnit。
 
 ## 5. Nightly Fuzz 沉淀
 

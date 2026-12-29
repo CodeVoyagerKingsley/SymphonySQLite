@@ -166,6 +166,12 @@ endif()
 
 # 显式设置导出宏定义（确保 dllexport 生效，使用 target_compile_definitions）
 target_compile_definitions(${PROJECT_NAME} PRIVATE SymphonySQLite_EXPORTS)
+if(MSVC)
+	# 公共头含 UTF-8 中文注释；CMake target 自动把 /utf-8 传给 MSVC 消费者
+	target_compile_options(${PROJECT_NAME} INTERFACE
+			"$<$<COMPILE_LANGUAGE:C>:/utf-8>"
+			"$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
+endif()
 
 # 将 SymphonyCrypto 运行时库复制到共享库/测试可执行所在输出目录（$<TARGET_FILE_DIR> 处理多配置）
 if(SYMPHONY_ENABLE_COL_CRYPTO)
