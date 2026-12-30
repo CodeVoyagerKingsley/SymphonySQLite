@@ -368,7 +368,7 @@ sym_db_create_builtin("mydata.db", &db);
   - 所有经 `sym_free_string()` 释放的库分配字符串在释放前执行 `OPENSSL_cleanse`（覆盖正文与结尾 NUL）再 `free`；`sym_col_decrypt()` 返回明文必须用 `sym_free_string()` 释放，直接 `free()` 不保证清零。
   - `ColCryptoAdapter` 在 `sym_col_decrypt()` 路径复制 DLL 返回明文后，先擦除 DLL 原始缓冲区（含结尾 NUL）再调用 DLL 的 `sym_free_string`；SQLite 侧副本由 `sym_free_string()` 擦除。
   - 迁移引擎对 `MigValue` 文本/Blob、`MigColSpec` 密钥/密码/私钥副本、摘要行缓冲与 `QueryResult` 结果缓存执行作用域结束清零；`SymphonyDB` 关闭时清零密钥、私钥 PEM、`lastError` 与密钥环。
-  - SymphonyCrypto 源码审计结论：明文返回串均为独立 `malloc`（无 arena/pool），`sym_crypto_free_string` 已以 `OPENSSL_cleanse` 擦除内容；SQLite 适配层额外擦除 DLL 原始返回缓冲，不保留第二份未清零明文。
+  - SymphonyCrypto 源码审计与运行时加固（v2.0.3）：明文返回串均为独立 `malloc`（无 arena/pool），`sym_crypto_free_string` 已以 `OPENSSL_cleanse` 擦除正文与结尾 NUL；内置 2.0.3 运行时额外清理解密/加密与文件路径临时明文缓冲、解包密钥缓冲，并在 `sym_crypto_ctx_destroy` 释放前擦除 `symKey`/`wrappedKey`/`lastError`；SQLite 适配层额外擦除 DLL 原始返回缓冲，不保留第二份未清零明文。
   - 边界：仅降低进程堆/栈释放后的残留风险，不保证 swap/core dump/SSD/崩溃转储等物理擦除；`sym_db_query` 回调参数由 SQLite 持有且库不缓存，调用方需自行处理副本；`sym_db_last_error()` 可能包含 SQL 错误文本，应避免在 raw SQL 中拼接敏感字面量。
 
 ### 错误码

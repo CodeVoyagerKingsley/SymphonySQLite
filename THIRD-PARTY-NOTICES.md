@@ -63,6 +63,7 @@ MIT 许可全文：<https://opensource.org/licenses/MIT>；原始 SQLite 公共�
 ## 4. SymphonyCrypto 运行时（随仓预编译二进制，动态加载）
 
 - 位置：`3rdparty/SymphonyCrypto/windows/SymphonyCrypto.dll`、`3rdparty/SymphonyCrypto/linux/SymphonyCrypto.so`
+- 版本：`2.0.3`（内部临时明文缓冲与 `sym_crypto_ctx_destroy` 密钥清理加固）
 - 用途：列级加密 AES-256-GCM + HMAC-SHA256（运行时 `LoadLibrary`/`dlopen` 动态加载，零静态链接）
 - 授权：与本项目同属 Symphony 生态，按 AGPL-3.0 / 商业双授权分发；如单独分发该预编译模块，需随附对应许可文本。若该二进制另有第三方来源或独立许可，需在此补充其版权与许可声明。
 
