@@ -299,7 +299,7 @@ jobs:
           cmake --install build --config Release --prefix "$stage"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/test_cmake_package.py --prefix "$stage" --build-dir "$consumer" `
-            --mode shared --generator "Visual Studio 17 2022" --architecture x64 --config Release `
+            --mode shared --config Release `
             --expected-version 2.7.0 --define "CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
           exit $LASTEXITCODE
       - name: Stage build artifacts

@@ -529,6 +529,10 @@ if(BUILD_TESTS)
 				if(t STREQUAL "test_23_encryption_layer" OR t STREQUAL "test_25_coverage_edges")
 					set_tests_properties(${t} PROPERTIES RESOURCE_LOCK "timing_sensitive")
 				endif()
+				if(t STREQUAL "test_23_encryption_layer")
+					# 23b WRAP_ONLY <100ms 计时断言依赖独占 CPU（NEVER-040：不放宽阈值，改为隔离重负载）
+					set_tests_properties(${t} PROPERTIES RUN_SERIAL TRUE)
+				endif()
 			endforeach()
 
 			sym_add_cli_test(test_26_internal_utils)
