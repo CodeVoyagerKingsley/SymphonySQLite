@@ -38,7 +38,7 @@
 
 ## 介绍
 
-SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的 C/C++ 库。支持 RSA-4096 密钥管理、列级加密、异步非阻塞写入、SIMD 加速，零配置内置密钥模式让你 5 分钟即可集成加密数据库。专为本地高性能存储场景打造。
+SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的 C/C++ 库。支持 RSA-4096 密钥管理、列级加密、异步非阻塞写入、SIMD 加速，零配置内置密钥模式可在 5 分钟内完成加密数据库集成。专为本地高性能存储场景打造。
 
 ### 主要特性
 
@@ -122,13 +122,13 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 | **加密引擎**        | 页层默认 AES-256-GCM-SIV（RFC 8452），旧 ChaCha20-Poly1305 兼容读取 + RSA-4096 非对称密钥管理 |
 | **列级加密**         | ColCryptoAdapter 动态加载 SymphonyCrypto 运行时库（Windows `SymphonyCrypto.dll` / Linux `libsymphonycrypto.so`），AES-256-GCM + HMAC-SHA256 |
 | **SIMD 加速**       | 利用 SSE4.2 / AVX2 加速内存复制和 Hex 编码                   |
-| **Schema 管理**     | 内置 `_sym_schema_version` 版本管理，支持用户自定义扩展      |
+| **Schema 管理**     | 内置 `_sym_schema_version` 版本管理，支持自定义扩展          |
 
 ### 密钥模式（keyMode 0-3）
 
 | keyMode | 接口                               | AES-256 数据密钥来源                        | 私钥存放                              |
 | ------- | ---------------------------------- | ------------------------------------------- | ------------------------------------- |
-| 0       | `sym_db_open`                      | 用户直接传入                                | 用户自管                              |
+| 0       | `sym_db_open`                      | 调用方直接传入                              | 调用方自管                            |
 | 1       | `sym_db_create/open_encrypted`     | 随机生成，RSA 公钥加密后存 `<db>.key` 文件  | `storageDir/private.pem`             |
 | 2       | `sym_db_create/open_builtin`       | 同上                                        | 编译进库（XOR 混淆 blob）或外部 PEM   |
 | 3       | `sym_db_create/open_with_pem`      | 同上                                        | 调用方外部传入 PEM                    |
@@ -182,7 +182,7 @@ cmake -S your_project -B build -DCMAKE_PREFIX_PATH=/path/to/SymphonySQLite-2.7.0
 
 - **shared 包**：消费者的 `INTERFACE_LINK_LIBRARIES` 不暴露 OpenSSL，不需要手动链接 OpenSSL；运行时按下方“运行时依赖”放置动态库。
 - **static 包**：`SymphonySQLiteConfig.cmake` 会 `find_dependency(OpenSSL)`（Unix 同时 `find_dependency(Threads)`），并导出 `SYMPHONYSQLITE_STATIC_DEFINE`；消费者需提供 OpenSSL 开发库，且在 MinGW/GCC 上使用 C++ 链接器（或显式链接 C++ 运行时），因为静态库由 C++ 实现但对外为 C ABI。
-- **Windows CRT**：MSVC shared 发布包使用动态 CRT（`/MD`，需要 VC++ Redistributable）；手工构建默认 Release 仍为 `/MT`。静态包与手工 Release `/MT` 的消费者必须保持一致的 CRT 配置（README 与包内说明为准）。公共头含 UTF-8 中文注释，MSVC CMake 消费者会通过导出 target 自动获得 `/utf-8`；脱离 CMake 手工编译时请显式添加 `/utf-8`。
+- **Windows CRT**：MSVC shared 发布包使用动态 CRT（`/MD`，需要 VC++ Redistributable）；手工构建默认 Release 仍为 `/MT`。静态包与手工 Release `/MT` 的消费者必须保持一致的 CRT 配置（README 与包内说明为准）。公共头含 UTF-8 中文注释，MSVC CMake 消费者会通过导出 target 自动获得 `/utf-8`；脱离 CMake 手工编译时需显式添加 `/utf-8`。
 - **运行时库**：Windows 包内 `bin/SymphonyCrypto.dll` 与 `SymphonySQLite.dll` 同目录即可被加载；MinGW 包附带 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`；MSVC 包按构建附带 OpenSSL 运行时 DLL（若构建使用动态 OpenSSL）。Linux 包内 `bin/libsymphonycrypto.so` 需要 OpenSSL 4 运行时（`libcrypto.so.4` / `libssl.so.4`，可用 `scripts/install_openssl4.sh` 或系统包提供）；`libSymphonySQLite.so` 需要 OpenSSL 3 运行时（`libcrypto.so.3` / `libssl.so.3`）与系统 C++ 运行时。
 
 ### 方式二：使用 CMake add_subdirectory
@@ -243,7 +243,7 @@ sym_db_create_with_config("mydata.db", &cfg, 0, &db);  // key_mode=0：主密钥
 sym_db_exec(db, "INSERT INTO t VALUES (1, 'hello')");
 
 // 登记列级加密元数据到 _sym_enc_meta（配合 sym_col_* 使用）
-sym_db_set_encrypted_column(db, "users", "password", 1, 2, NULL);
+sym_db_set_encrypted_column(db, "accounts", "password", 1, 2, NULL);
 sym_db_close(db);
 
 // 重新打开：自动读取 .sym 识别模式与校验主密钥，无需额外配置
@@ -352,7 +352,7 @@ sym_db_create_builtin("mydata.db", &db);
 | mmap / SIMD / 版本   | `sym_db_set_mmap_size` `sym_db_get_mmap_size` `sym_has_simd` `sym_version`                              |
 | 列级加密             | `sym_col_create` `sym_col_create_with_config` `sym_col_destroy` `sym_col_loaded` `sym_col_encrypt` `sym_col_decrypt` `sym_col_hmac` `sym_free_string` `sym_col_last_error` `sym_col_generate_key` `sym_col_rotate_key` `sym_col_free_key` `sym_col_error_string` |
 
-> **API 命名规范（ADR-018）**：公开函数统一 `sym_<domain>_<verb>[_<object>]`，类型使用 `Sym*`（历史 `SymphonyDB`/`SymphonyError` 保留为例外）。旧名 `sym_db_bind_params` / `sym_db_create_ex` / `sym_db_open_ex` / `sym_db_current_sym_key_version` / `sym_col_crypto_*` / `sym_col_key_*` 仍作为 deprecated 兼容别名导出，新代码请使用上表 canonical 名称；列加密字符串建议统一用 `sym_free_string` 释放。
+> **API 命名规范（ADR-018）**：公开函数统一 `sym_<domain>_<verb>[_<object>]`，类型使用 `Sym*`（历史 `SymphonyDB`/`SymphonyError` 保留为例外）。旧名 `sym_db_bind_params` / `sym_db_create_ex` / `sym_db_open_ex` / `sym_db_current_sym_key_version` / `sym_col_crypto_*` / `sym_col_key_*` 仍作为 deprecated 兼容别名导出，新代码应使用上表 canonical 名称；列加密字符串建议统一用 `sym_free_string` 释放。
 
 ---
 
@@ -360,7 +360,7 @@ sym_db_create_builtin("mydata.db", &db);
 
 依据 `SymphonySpec/Audit/SQL 注入审计2026-11-02.md` 中适用于 SQLite 的条目加固：
 
-- **raw 接口信任边界**：`sym_db_exec` 允许执行任意 SQL（DDL/迁移需要），**SQL 文本位严禁拼接用户输入**；所有用户输入必须走 `sym_db_exec_params` 或 `sym_db_exec_typed_params`（TEXT/INT64/DOUBLE/BLOB/NULL 类型化绑定）。
+- **raw 接口信任边界**：`sym_db_exec` 允许执行任意 SQL（DDL/迁移需要），**SQL 文本位严禁拼接外部输入**；所有外部输入必须走 `sym_db_exec_params` 或 `sym_db_exec_typed_params`（TEXT/INT64/DOUBLE/BLOB/NULL 类型化绑定）。
 - **堆叠查询默认禁用**：`sym_db_exec` / `sym_db_exec_params` / `sym_db_exec_typed_params` 均通过 `sqlite3_prepare_v2` + `pzTail` 单语句门禁，`'; DROP TABLE ...'` 返回 `SYM_ERR_SQL`。
 - **LIKE 通配符转义**：`sym_sql_escape_like(input, '\\')` 转义 `%` / `_` / `\`，返回 `malloc` 串，用 `sym_free_string` 释放；查询使用 `... LIKE ? ESCAPE '\'`。
 - **错误信息脱敏**：`sym_db_set_error_detail(1)` 开启后 `sym_db_last_error()` 仅返回通用错误码描述，不泄露 SQL/表名/库结构；`sym_db_last_error_code()` 返回 `SymphonyError` 数值（默认级别 0 为详细模式）。
@@ -379,7 +379,7 @@ sym_db_create_builtin("mydata.db", &db);
 | 13     | `SYM_ERR_LOCKED`                                             | 数据库已锁定（密钥已清零）  |
 | 14     | `SYM_ERR_UNSUPPORTED`                                        | 不支持的策略/列类型/操作    |
 | 15     | `SYM_ERR_MIGRATION`                                          | 加密迁移或恢复失败          |
-| >=100  | `SYM_ERR_USER_RESERVED`                                      | 预留用户自定义扩展          |
+| >=100  | `SYM_ERR_USER_RESERVED`                                      | 预留自定义扩展              |
 
 ---
 
@@ -397,13 +397,13 @@ sym_db_create_builtin("mydata.db", &db);
 
 ### 文件与部署
 
-- **文件权限**：`.db`、`.key`、`.sym` 以及 keyMode 1 的 `storageDir/private.pem` 均属敏感文件，请限制为仅服务账号可读写（POSIX 建议 0600 / 目录 0700；Windows 收紧目录 ACL）。
+- **文件权限**：`.db`、`.key`、`.sym` 以及 keyMode 1 的 `storageDir/private.pem` 均属敏感文件，应限制为仅服务账号可读写（POSIX 建议 0600 / 目录 0700；Windows 收紧目录 ACL）。
 - **网络文件系统**：不支持 NFS/SMB 等多进程共享文件系统访问同一数据库（锁语义不可靠，可能损坏）。
-- **日志文件**：勿手动删除或替换 `-wal` / `-shm` / `-journal`；异常中断后由 SQLite 自动恢复。
+- **日志文件**：不应手动删除或替换 `-wal` / `-shm` / `-journal`；异常中断后由 SQLite 自动恢复。
 - **热备份**：始终使用 `sym_db_backup`（目标库加密 + Backup API 一致快照 + sidecar 拷贝），不要在事务活跃时直接拷贝数据库文件。
 - **同步设置**：保持默认 `synchronous=FULL`，不要改为 `OFF`。
 - **mmap**：默认不启用，仅调用 `sym_db_set_mmap_size` 后生效；使用 mmap 时须保证进程无野指针越界写入。
-- **危险 PRAGMA**：`sym_db_exec` 属 raw 信任边界，禁止经其执行用户输入；会话中不要执行 `PRAGMA writable_schema=ON`、`PRAGMA journal_mode=OFF/MEMORY` 或篡改 `PRAGMA schema_version`。
+- **危险 PRAGMA**：`sym_db_exec` 属 raw 信任边界，禁止通过该接口执行外部输入；会话中不应执行 `PRAGMA writable_schema=ON`、`PRAGMA journal_mode=OFF/MEMORY` 或篡改 `PRAGMA schema_version`。
 - **长事务持锁**：AsyncWriteQueue 事务仅包裹单批回调，回调内不要执行网络等慢操作，避免拉长写锁持有时间。
 - **能力边界**：本库为嵌入式单机库（无主从复制/分片，不支持多机共享同一份数据）；适合几十 GB 以内、写并发不高的场景。
 - **引擎安全更新**：内置 sqlite3mc 已升级至 **2.8.0 / SQLite 3.54.1**（含上游安全修复与新版 AES 实现）；引擎级 CVE 需通过升级 `3rdparty/sqlite3mc` 修复（升级前运行全量 CTest）。
@@ -440,8 +440,8 @@ sym_db_create_builtin("mydata.db", &db);
 | `00-INDEX.md`                   | 文档体系总索引                                             |
 | `01-STATE.md`                   | 唯一权威现状（版本、架构、模块、API、已知问题）            |
 | `02-DECISIONS.md`               | 架构决策记录（含 ADR-016/017/018/019/020，另见 `docs/adr/` ADR-014/015） |
-| `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-041（含 Shell Here Document 禁令） |
-| `AI_SESSION_BOOTSTRAP.md`       | AI 协作会话规则 BS-001 ~ BS-010（含 BS-004 第 9 条与 BS-008 归档流程） |
+| `03-NEVER-RETRY.md`             | 反模式禁忌清单 NEVER-001 ~ NEVER-042（含 Shell Here Document 与 WSL 禁令） |
+| `AI_SESSION_BOOTSTRAP.md`       | AI 协作会话规则 BS-001 ~ BS-010（含 BS-004 第 9/11 条与 BS-008 归档流程） |
 | `plans/`                        | 实施计划（缺陷治理 / 测试拆分 / 列级加密 / 加密模式 / SQL 注入加固 / CI 建设 / 质量门禁 / API 命名治理 / 覆盖率 ≥80% 治理 / 无加密与选择性加密迁移 / 单一参数化测试可执行等 19 份） |
 | `log/`                          | 每日开发流水账（按日期归档）                               |
 | `docs/archive/`                 | 历史归档文件                                               |
@@ -461,11 +461,11 @@ sym_db_create_builtin("mydata.db", &db);
 
 本仓库使用 [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html) 开源许可证（全文见 [`LICENSE`](./LICENSE)）。
 
-第三方组件（BSD 2-Clause / MIT / Public Domain / Apache-2.0 等）的版权与许可声明见 [`THIRD-PARTY-NOTICES.md`](./THIRD-PARTY-NOTICES.md)；二进制分发时请一并附带。
+第三方组件（BSD 2-Clause / MIT / Public Domain / Apache-2.0 等）的版权与许可声明见 [`THIRD-PARTY-NOTICES.md`](./THIRD-PARTY-NOTICES.md)；二进制分发时需一并附带。
 
-如需在闭源商业项目中使用，请联系作者获取商业授权。
+闭源商业项目的商业授权通过仓库联系信息获取。
 
-## 作者
+## 维护者
 
 **Kingsley | Kaixin9611**
 
@@ -477,4 +477,4 @@ sym_db_create_builtin("mydata.db", &db);
 
 ---
 
-如果你觉得这个项目有帮助，欢迎 Star 支持一下！
+问题报告与功能贡献通过仓库 Issue / Pull Request 提交。

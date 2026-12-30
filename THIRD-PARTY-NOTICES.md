@@ -2,7 +2,7 @@
 
 本项目主许可证为 **GNU Affero General Public License v3.0（AGPL-3.0）**，全文见 [`LICENSE`](./LICENSE)。本文件单独列出项目分发中涉及的第三方开源组件及其许可要求，**不修改 `LICENSE` 原文**。
 
-> 二进制分发时请一并附带本文件（BSD 2-Clause 对二进制分发有明确保留声明要求）。
+> 二进制分发时需一并附带本文件（BSD 2-Clause 对二进制分发有明确保留声明要求）。
 
 ## 1. moodycamel ConcurrentQueue（随源码打包）
 
@@ -58,13 +58,13 @@ MIT 许可全文：<https://opensource.org/licenses/MIT>；原始 SQLite 公共�
 - 用途：RSA-4096 OAEP-SHA256、PBKDF2、AES-GCM、随机数与哈希
 - 许可：**Apache License 2.0**（OpenSSL 3.x / 4.x）
 - 许可全文：<https://www.openssl.org/source/license.html>
-- 说明：通过 CMake `find_package(OpenSSL)` 链接系统 OpenSSL；分发二进制时请随附本声明及 OpenSSL 许可文本/链接。
+- 说明：通过 CMake `find_package(OpenSSL)` 链接系统 OpenSSL；分发二进制时需随附本声明及 OpenSSL 许可文本/链接。
 
 ## 4. SymphonyCrypto 运行时（随仓预编译二进制，动态加载）
 
 - 位置：`3rdparty/SymphonyCrypto/windows/SymphonyCrypto.dll`、`3rdparty/SymphonyCrypto/linux/SymphonyCrypto.so`
 - 用途：列级加密 AES-256-GCM + HMAC-SHA256（运行时 `LoadLibrary`/`dlopen` 动态加载，零静态链接）
-- 授权：与本项目同属 Symphony 生态，按 AGPL-3.0 / 商业双授权分发；如单独分发该预编译模块，请随附对应许可文本。若该二进制另有第三方来源或独立许可，需在此补充其版权与许可声明。
+- 授权：与本项目同属 Symphony 生态，按 AGPL-3.0 / 商业双授权分发；如单独分发该预编译模块，需随附对应许可文本。若该二进制另有第三方来源或独立许可，需在此补充其版权与许可声明。
 
 ---
 

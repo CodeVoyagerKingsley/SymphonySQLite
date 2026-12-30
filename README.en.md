@@ -38,7 +38,7 @@
 
 ## Introduction
 
-**SymphonySQLite** is a C/C++ library that brings enterprise-grade encryption and blazing-fast write performance to SQLite. It features RSA-4096 key management, column-level encryption, asynchronous non-blocking writes, SIMD acceleration, and a zero-config built-in key mode that lets you integrate an encrypted database in minutes. Built for high-performance local storage scenarios.
+**SymphonySQLite** is a C/C++ library that brings enterprise-grade encryption and blazing-fast write performance to SQLite. It features RSA-4096 key management, column-level encryption, asynchronous non-blocking writes, SIMD acceleration, and a zero-config built-in key mode enabling encrypted database integration in minutes. Built for high-performance local storage scenarios.
 
 ### Key Features
 
@@ -127,7 +127,7 @@ Core module description:
 
 | keyMode | API                                 | AES-256 Data Key Source                                  | Private Key Storage                                   |
 | ------- | ----------------------------------- | -------------------------------------------------------- | ----------------------------------------------------- |
-| 0       | `sym_db_open`                       | Provided directly by the user                             | Managed by the user                                   |
+| 0       | `sym_db_open`                       | Provided directly by the caller                           | Managed by the caller                                 |
 | 1       | `sym_db_create/open_encrypted`      | Randomly generated, RSA-wrapped into `<db>.key` file      | `storageDir/private.pem`                              |
 | 2       | `sym_db_create/open_builtin`         | Same as above                                             | Compiled into the library (XOR-obfuscated blob) or external PEM |
 | 3       | `sym_db_create/open_with_pem`        | Same as above                                             | External PEM provided by the caller                   |
@@ -242,7 +242,7 @@ sym_db_create_with_config("mydata.db", &cfg, 0, &db);  // key_mode=0: master key
 sym_db_exec(db, "INSERT INTO t VALUES (1, 'hello')");
 
 // Register column-level encryption metadata into _sym_enc_meta (used with sym_col_*)
-sym_db_set_encrypted_column(db, "users", "password", 1, 2, NULL);
+sym_db_set_encrypted_column(db, "accounts", "password", 1, 2, NULL);
 sym_db_close(db);
 
 // Reopen: the .sym sidecar identifies the mode and verifies the master key automatically
@@ -359,7 +359,7 @@ sym_db_create_builtin("mydata.db", &db);
 
 Aligned with the SQLite-applicable findings from `SymphonySpec/Audit/SQL 注入审计2026-11-02.md`:
 
-- **Raw SQL trust boundary**: `sym_db_exec` executes arbitrary SQL (needed for DDL/migration). **Never concatenate user input into SQL text**; bind all user input via `sym_db_exec_params` or `sym_db_exec_typed_params` (TEXT/INT64/DOUBLE/BLOB/NULL).
+- **Raw SQL trust boundary**: `sym_db_exec` executes arbitrary SQL (needed for DDL/migration). **Never concatenate external input into SQL text**; bind all external input via `sym_db_exec_params` or `sym_db_exec_typed_params` (TEXT/INT64/DOUBLE/BLOB/NULL).
 - **Stacked queries disabled**: `sym_db_exec`, `sym_db_exec_params` and `sym_db_exec_typed_params` enforce a single-statement gate via `sqlite3_prepare_v2` + `pzTail`; `'; DROP TABLE ...'` returns `SYM_ERR_SQL`.
 - **LIKE escaping**: `sym_sql_escape_like(input, '\\')` escapes `%`, `_` and the escape character; free with `sym_free_string`; query with `... LIKE ? ESCAPE '\'`.
 - **Error sanitization**: `sym_db_set_error_detail(1)` makes `sym_db_last_error()` return generic code-only messages without leaking SQL/table/schema names; `sym_db_last_error_code()` returns the `SymphonyError` value (level 0 = detailed by default).
@@ -378,7 +378,7 @@ Aligned with the SQLite-applicable findings from `SymphonySpec/Audit/SQL 注入�
 | 13    | `SYM_ERR_LOCKED`                                             | Database locked (keys wiped)                  |
 | 14    | `SYM_ERR_UNSUPPORTED`                                        | Unsupported policy/column type/operation      |
 | 15    | `SYM_ERR_MIGRATION`                                          | Encryption migration or recovery failed       |
-| >=100 | `SYM_ERR_USER_RESERVED`                                      | Reserved for user-defined codes                |
+| >=100 | `SYM_ERR_USER_RESERVED`                                      | Reserved for custom extensions                 |
 
 ---
 
@@ -402,7 +402,7 @@ Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
 - **Hot backup**: always use `sym_db_backup` (keyed destination + Backup API consistent snapshot + sidecar copy); never copy the database file directly while transactions are active.
 - **Synchronous mode**: keep the default `synchronous=FULL`; do not switch it to `OFF`.
 - **mmap**: disabled by default, only enabled after calling `sym_db_set_mmap_size`; ensure the process never writes past mapped memory bounds.
-- **Dangerous PRAGMAs**: `sym_db_exec` is a raw trust boundary; never feed user input to it, and never run `PRAGMA writable_schema=ON`, `PRAGMA journal_mode=OFF/MEMORY`, or tamper with `PRAGMA schema_version`.
+- **Dangerous PRAGMAs**: `sym_db_exec` is a raw trust boundary; external input must not be passed through this interface, and `PRAGMA writable_schema=ON`, `PRAGMA journal_mode=OFF/MEMORY`, and `PRAGMA schema_version` tampering must not be used in sessions.
 - **Long transactions**: AsyncWriteQueue transactions only wrap one batch callback; avoid slow operations (e.g. network calls) inside callbacks to keep write-lock hold times short.
 - **Capability boundaries**: embedded single-node library (no replication/sharding, no multi-host shared database); suitable for up to tens of GB with low write concurrency.
 - **Engine security updates**: bundled sqlite3mc is upgraded to **2.8.0 / SQLite 3.54.1** (upstream security fixes and revised AES implementations); engine-level CVEs are fixed by upgrading `3rdparty/sqlite3mc` (run full CTest before upgrading).
@@ -439,8 +439,8 @@ This project is paired with a dedicated specification repository, `SymphonySpec/
 | `00-INDEX.md`                 | Master index of the documentation system                                                              |
 | `01-STATE.md`                 | Single authoritative current state (version, architecture, modules, APIs, known issues)               |
 | `02-DECISIONS.md`             | Architecture Decision Records (including ADR-016/017/018/019/020; see also `docs/adr/` ADR-014/015)           |
-| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-041 (incl. Shell Here Document ban)                                         |
-| `AI_SESSION_BOOTSTRAP.md`     | AI collaboration session rules BS-001 ~ BS-010 (incl. BS-004 rule 9 and BS-008 archiving procedure)            |
+| `03-NEVER-RETRY.md`           | Anti-pattern list NEVER-001 ~ NEVER-042 (incl. Shell Here Document and WSL bans)                              |
+| `AI_SESSION_BOOTSTRAP.md`     | AI collaboration session rules BS-001 ~ BS-010 (incl. BS-004 rules 9/11 and BS-008 archiving procedure)        |
 | `plans/`                      | Implementation plans (defect remediation / test split / column crypto / encryption mode / SQL injection hardening / CI construction / quality gates / API naming governance / coverage >=80% governance / unencrypted mode & selective migration / single parameterized test executable, 19 documents) |
 | `log/`                        | Daily development logs (archived by date)                                                             |
 | `docs/archive/`               | Historical archived files                                                                             |
@@ -453,7 +453,7 @@ Security audit archive: `SymphonySpec/Audit/SQL 注入审计2026-11-02.md` (the 
 
 1. Fork this repository
 2. Create a new branch: `Feat_xxx`
-3. Commit your changes (follow the project's code style)
+3. Commit changes (follow the project's code style)
 4. Submit a Pull Request
 
 ## License
@@ -462,9 +462,9 @@ This repository is licensed under [AGPL-3.0](https://www.gnu.org/licenses/agpl-3
 
 Third-party component notices (BSD 2-Clause / MIT / Public Domain / Apache-2.0, etc.) are listed in [`THIRD-PARTY-NOTICES.md`](./THIRD-PARTY-NOTICES.md); include it when distributing binaries.
 
-For commercial use in closed-source projects, please contact the author for a commercial license.
+Commercial licensing for closed-source projects is available via the contact information below.
 
-## Author
+## Maintainer
 
 **Kingsley | Kaixin9611**
 
@@ -476,4 +476,4 @@ For commercial use in closed-source projects, please contact the author for a co
 
 ---
 
-If you find this project helpful, please Star it to show your support!
+Issue reports and feature contributions are submitted through the repository Issue / Pull Request channels.

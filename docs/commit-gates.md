@@ -20,7 +20,7 @@ python scripts/setup_hooks.py --check
 | `.githooks/commit-msg` | 提交信息生成后 | `scripts/check_commit_message.py` 校验 BS-008 双语 `EN \| CN` Conventional Commit；正文 `- ` 条目也要求 `\|` |
 | `.githooks/pre-push` | `git push` 之前 | `scripts/preflight.py --mode pre-push`：增量构建 `test_main`（默认 `build_test`，可用 `SYMPHONY_BUILD_DIR` 指定；无构建目录时自动 configure）+ `ctest -L smoke` + 受影响测试组；`src/`、`include/`、`3rdparty/`、`CMakeLists.txt`、测试基础设施变更时跑全部非聚合 CTest（`-E "^SymphonySQLiteTests$"`）。整体预算约 55s（BS-004 单命令 <60s） |
 
-**不提供跳过开关**：`SYMPHONY_SKIP_HOOK_TESTS` 等不存在/不生效；禁止 `--no-verify`、`--skip-tests`。若构建环境不完整，请配置 `SYMPHONY_BUILD_DIR` 或在本地修复后再推送。
+**不提供跳过开关**：`SYMPHONY_SKIP_HOOK_TESTS` 等不存在/不生效；禁止 `--no-verify`、`--skip-tests`。若构建环境不完整，需配置 `SYMPHONY_BUILD_DIR` 或在本地修复后再推送。
 
 ## 2. 统一测试汇总
 
