@@ -12,6 +12,9 @@
 #include <atomic>
 #include <thread>
 #include <memory>
+#include <cstddef>
+
+#include <openssl/crypto.h>
 
 #include "SymphonySQLite.h"
 
@@ -21,6 +24,34 @@ extern "C" {
 
 class AsyncWriteQueue;
 class BufferPool;
+
+// 明文/密钥内存擦除统一 helper（内部头，不新增公共 ABI；plans/22）
+inline void symSecureZeroMemory(void *ptr, size_t len) {
+    if (ptr && len > 0)
+        OPENSSL_cleanse(ptr, len);
+}
+
+inline void symSecureClearString(std::string &s) {
+    if (!s.empty())
+        OPENSSL_cleanse(&s[0], s.size());
+    s.clear();
+}
+
+inline void symSecureClearByteVector(std::vector<unsigned char> &v) {
+    if (!v.empty())
+        OPENSSL_cleanse(v.data(), v.size());
+    v.clear();
+}
+
+struct SymSecureStringGuard {
+    std::string &value;
+    explicit SymSecureStringGuard(std::string &v) : value(v) {}
+    ~SymSecureStringGuard() {
+        symSecureClearString(value);
+    }
+    SymSecureStringGuard(const SymSecureStringGuard &) = delete;
+    SymSecureStringGuard &operator=(const SymSecureStringGuard &) = delete;
+};
 
 // 页级加密 cipher（内部状态，不进入公共 ABI）
 enum SymPageCipher {
@@ -70,6 +101,17 @@ struct SymphonyDB {
     SymphonyDB()
         : handle(nullptr), asyncQueue(nullptr), bufferPool(nullptr), reader(nullptr), keyMode(-1),
           encryptMode(SYM_MODE_WHOLE_DB), pageCipher(SYM_PAGE_CIPHER_UNKNOWN) {}
+    ~SymphonyDB() {
+        symSecureClearString(lastError);
+        symSecureClearString(aesKeyPlain);
+        symSecureClearString(externalPrivateKeyPEM);
+        symSecureClearString(kek);
+        symSecureClearString(symDek);
+        symSecureClearString(kdfSalt);
+        for (auto &entry : symKeyRing)
+            symSecureClearString(entry.second);
+        symKeyRing.clear();
+    }
 };
 
 // 内部函数声明（不暴露于公共 C ABI）

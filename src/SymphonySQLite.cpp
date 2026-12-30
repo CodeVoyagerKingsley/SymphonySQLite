@@ -76,10 +76,26 @@ static void xorObfuscate(unsigned char *data, size_t len) {
 // ============================================================
 
 struct QueryResult {
-    int rowCount;
-    int colCount;
+    int rowCount = 0;
+    int colCount = 0;
     std::vector<std::vector<std::string>> data;
     std::vector<std::string> colNames;
+    void clear() {
+        for (auto &row : data) {
+            for (auto &cell : row)
+                symSecureClearString(cell);
+            row.clear();
+        }
+        data.clear();
+        for (auto &name : colNames)
+            symSecureClearString(name);
+        colNames.clear();
+        rowCount = 0;
+        colCount = 0;
+    }
+    ~QueryResult() {
+        clear();
+    }
 };
 
 // ============================================================
@@ -709,8 +725,10 @@ SYMPHONYSQLITE_EXPORT char *sym_rsa_export_public_key(const char *storageDir) {
 }
 
 SYMPHONYSQLITE_EXPORT void sym_free_string(char *str) {
-    if (str)
+    if (str) {
+        OPENSSL_cleanse(str, strlen(str) + 1);
         free(str);
+    }
 }
 
 // ============================================================
@@ -1425,6 +1443,7 @@ static SymphonyError executeQuery(sqlite3 *handle, const char *sql, SymRowCallba
                 }
                 sqlite3_finalize(countStmt);
             }
+            OPENSSL_cleanse(countSql, strlen(countSql) + 1);
             free(countSql);
         }
     }
@@ -1453,8 +1472,8 @@ static SymphonyError executeQuery(sqlite3 *handle, const char *sql, SymRowCallba
     if (outHandle) {
         // 支持预分配的 QueryResult：若 *outHandle 已非空则复用，否则新建
         result = (*outHandle) ? static_cast<QueryResult *>(*outHandle) : new QueryResult();
+        result->clear();
         result->colCount = colCount;
-        result->colNames.clear();
         for (int i = 0; i < colCount; i++) {
             result->colNames.push_back(sqlite3_column_name(stmt, i) ? sqlite3_column_name(stmt, i) : "");
         }
@@ -1619,6 +1638,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query(SymphonyDB *db, const char *
         // 立即 lock 获取 shared_ptr，保证 ReaderContext 活到线程结束
         auto reader = readerWeak.lock();
         if (!reader || !reader->handle) {
+            OPENSSL_cleanse(sqlCopy, strlen(sqlCopy) + 1);
             free(sqlCopy);
             return;
         }
@@ -1633,6 +1653,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query(SymphonyDB *db, const char *
         reader->progressFinished.store(prog.finished);
         reader->progressErrorCode.store(prog.errorCode);
 
+        OPENSSL_cleanse(sqlCopy, strlen(sqlCopy) + 1);
         free(sqlCopy);
     });
     t.detach(); // 线程持有 shared_ptr(reader)，ReaderContext 活到线程结束
@@ -1673,6 +1694,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query_batch(SymphonyDB *db, const 
     std::thread t([readerWeak, sqlCopy, result]() mutable {
         auto reader = readerWeak.lock();
         if (!reader || !reader->handle) {
+            OPENSSL_cleanse(sqlCopy, strlen(sqlCopy) + 1);
             free(sqlCopy);
             return;
         }
@@ -1688,6 +1710,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query_batch(SymphonyDB *db, const 
         reader->progressErrorCode.store(prog.errorCode);
         reader->resultHandle = result;
 
+        OPENSSL_cleanse(sqlCopy, strlen(sqlCopy) + 1);
         free(sqlCopy);
     });
     t.join(); // 保持同步语义以兼容现有测试；weak_ptr 守卫防止 UAF
@@ -1829,6 +1852,7 @@ static std::vector<unsigned char> resolveSymMasterKey(const SymEncryptConfig *co
         return key;
     }
     std::string pem;
+    SymSecureStringGuard pemGuard(pem);
     if (keyMode == 1 && config && config->storage_dir) {
         pem = readFile((std::string(config->storage_dir) + "/private.pem").c_str());
     } else if (keyMode == 2) {
@@ -3269,9 +3293,7 @@ SYMPHONYSQLITE_EXPORT void sym_free_encrypted_columns(SymEncryptedColumnInfo *co
 // ============================================================
 
 static void wipeString(std::string &s) {
-    if (!s.empty())
-        OPENSSL_cleanse(&s[0], s.size());
-    s.clear();
+    symSecureClearString(s);
 }
 
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_change_password(SymphonyDB *db, const char *newPassword,
@@ -4222,9 +4244,7 @@ static void removePathIfExists(const std::string &path) {
 }
 
 static void wipeByteVector(std::vector<unsigned char> &v) {
-    if (!v.empty())
-        OPENSSL_cleanse(v.data(), v.size());
-    v.clear();
+    symSecureClearByteVector(v);
 }
 
 static bool writeMigrationJournal(const std::string &path, const char *state, const bool orig[6]) {
@@ -4360,6 +4380,11 @@ struct MigColSpec {
     std::string private_pem;
     std::string storage_dir;
     std::string password;
+    ~MigColSpec() {
+        symSecureClearByteVector(key_bytes);
+        symSecureClearString(password);
+        symSecureClearString(private_pem);
+    }
 };
 
 static std::string migColId(const std::string &table, const std::string &column) {
@@ -4386,11 +4411,9 @@ static SymColCryptoConfig makeColCryptoConfig(const MigColSpec &s) {
 
 static void wipeColSpecs(std::map<std::string, MigColSpec> &specs) {
     for (auto &kv : specs) {
-        wipeByteVector(kv.second.key_bytes);
-        if (!kv.second.password.empty())
-            OPENSSL_cleanse(&kv.second.password[0], kv.second.password.size());
-        if (!kv.second.private_pem.empty())
-            OPENSSL_cleanse(&kv.second.private_pem[0], kv.second.private_pem.size());
+        symSecureClearByteVector(kv.second.key_bytes);
+        symSecureClearString(kv.second.password);
+        symSecureClearString(kv.second.private_pem);
     }
 }
 
@@ -4765,6 +4788,7 @@ static SymphonyError deriveMigrationSourceProfile(const SymMigrationConfig *cfg,
                     return SYM_ERR_KEY;
                 }
                 std::string privatePem;
+                SymSecureStringGuard privatePemGuard(privatePem);
                 if (keyMode == 1) {
                     std::string dir = (cfg->source_config && cfg->source_config->storage_dir)
                                           ? cfg->source_config->storage_dir
@@ -5121,6 +5145,45 @@ struct MigValue {
     double d = 0.0;
     std::string text;
     std::vector<unsigned char> blob;
+
+    MigValue() = default;
+    MigValue(const MigValue &) = delete;
+    MigValue &operator=(const MigValue &) = delete;
+    MigValue(MigValue &&other) noexcept {
+        moveFrom(std::move(other));
+    }
+    MigValue &operator=(MigValue &&other) noexcept {
+        if (this != &other) {
+            clear();
+            moveFrom(std::move(other));
+        }
+        return *this;
+    }
+    ~MigValue() {
+        clear();
+    }
+
+    void clear() {
+        symSecureClearString(text);
+        symSecureClearByteVector(blob);
+        type = SQLITE_NULL;
+        i = 0;
+        d = 0.0;
+    }
+
+  private:
+    void moveFrom(MigValue &&other) noexcept {
+        type = other.type;
+        i = other.i;
+        d = other.d;
+        text = std::move(other.text);
+        blob = std::move(other.blob);
+        other.type = SQLITE_NULL;
+        other.i = 0;
+        other.d = 0.0;
+        symSecureClearString(other.text);
+        symSecureClearByteVector(other.blob);
+    }
 };
 
 static void appendU32(std::string &out, uint32_t v) {
@@ -5202,6 +5265,13 @@ static SymphonyError readMigValue(sqlite3_stmt *stmt, int col, bool encrypted, S
 struct MigDigest {
     unsigned char hash[32] = {0};
     int64_t rows = 0;
+    MigDigest() = default;
+    MigDigest(const MigDigest &) = delete;
+    MigDigest &operator=(const MigDigest &) = delete;
+    ~MigDigest() {
+        OPENSSL_cleanse(hash, sizeof(hash));
+        rows = 0;
+    }
 };
 
 static SymphonyError computeTableDigest(sqlite3 *handle, const std::string &table, const std::vector<MigTableCol> &cols,
@@ -5224,6 +5294,7 @@ static SymphonyError computeTableDigest(sqlite3 *handle, const std::string &tabl
     }
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         std::string row;
+        SymSecureStringGuard rowGuard(row);
         for (size_t i = 0; i < cols.size(); i++) {
             std::string id = migColId(table, cols[i].name);
             auto sit = specs.find(id);
@@ -5247,13 +5318,17 @@ static SymphonyError computeTableDigest(sqlite3 *handle, const std::string &tabl
         }
         unsigned char digest[32] = {0};
         unsigned int len = 0;
-        if (EVP_Digest(row.data(), row.size(), digest, &len, EVP_sha256(), nullptr) != 1 || len != 32) {
+        bool digestOk = EVP_Digest(row.data(), row.size(), digest, &len, EVP_sha256(), nullptr) == 1 && len == 32;
+        if (digestOk) {
+            for (int i = 0; i < 32; i++)
+                out->hash[i] ^= digest[i];
+            out->rows++;
+        }
+        OPENSSL_cleanse(digest, sizeof(digest));
+        if (!digestOk) {
             sqlite3_finalize(stmt);
             return SYM_ERR_MIGRATION;
         }
-        for (int i = 0; i < 32; i++)
-            out->hash[i] ^= digest[i];
-        out->rows++;
     }
     sqlite3_finalize(stmt);
     return SYM_OK;

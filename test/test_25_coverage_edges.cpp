@@ -34,7 +34,7 @@ static void clearHidden25(const std::string &path) {
         SetFileAttributesA(path.c_str(), FILE_ATTRIBUTE_NORMAL);
     }
 #else
-    (void) path;
+    (void)path;
 #endif
 }
 
@@ -56,22 +56,26 @@ static void expect25(bool cond, const char *label, int *passed, int *failed) {
 static bool writeFile25(const std::string &path, const std::string &data) {
     clearHidden25(path);
     FILE *f = fopen(path.c_str(), "wb");
-    if (!f) return false;
+    if (!f)
+        return false;
     bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
-    if (fclose(f) != 0) ok = false;
+    if (fclose(f) != 0)
+        ok = false;
     return ok;
 }
 
 static bool readFile25(const std::string &path, std::string &out) {
     std::ifstream f(path.c_str(), std::ios::binary);
-    if (!f) return false;
+    if (!f)
+        return false;
     out.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     return true;
 }
 
 static bool copyFile25(const std::string &src, const std::string &dst) {
     std::string data;
-    if (!readFile25(src, data)) return false;
+    if (!readFile25(src, data))
+        return false;
     return writeFile25(dst, data);
 }
 
@@ -89,7 +93,8 @@ static void removeDir25(const std::string &path) {
 }
 
 static bool ensurePemDir25(const std::string &dir, const std::string &pub, const std::string &priv) {
-    if (!test_makeDir(dir.c_str())) return false;
+    if (!test_makeDir(dir.c_str()))
+        return false;
     return writeFile25(dir + "/public.pem", pub) && writeFile25(dir + "/private.pem", priv);
 }
 
@@ -116,15 +121,17 @@ struct QueryCtx25 {
 };
 
 static int rowCb25(void *ud, int cols, const char **vals, const char ** /*names*/) {
-    QueryCtx25 *c = (QueryCtx25 *) ud;
+    QueryCtx25 *c = (QueryCtx25 *)ud;
     c->rows++;
-    if (c->first.empty() && cols > 0 && vals[0]) c->first = vals[0];
-    if (c->stopAfter > 0 && c->rows >= c->stopAfter) return 1;
+    if (c->first.empty() && cols > 0 && vals[0])
+        c->first = vals[0];
+    if (c->stopAfter > 0 && c->rows >= c->stopAfter)
+        return 1;
     return 0;
 }
 
 static void progCb25(int /*cur*/, int /*total*/, void *ud) {
-    int *calls = (int *) ud;
+    int *calls = (int *)ud;
     (*calls)++;
 }
 
@@ -146,8 +153,8 @@ static void testBasicAndKeygen25(int *passed, int *failed) {
     sym_db_set_schema("THIS IS NOT VALID SQL;");
     db = nullptr;
     err = sym_db_open(dbPath(schemaName).c_str(), K25, 32, &db);
-    sym_db_set_schema("");   // clear path
-    test_setup_env();        // restore default schema/dirs
+    sym_db_set_schema(""); // clear path
+    test_setup_env();      // restore default schema/dirs
     expect25(err == SYM_ERR_SQL && db == nullptr, "25b: invalid custom schema rejected on open", passed, failed);
     test_cleanupFile(schemaName);
 
@@ -199,12 +206,14 @@ static void testRsaPemErrors25(int *passed, int *failed) {
     std::string rsaDir = TEST_DIR + "/rsa_pem_25";
     std::string badDir = TEST_DIR + "/rsa_bad_25";
     std::string emptyDir = TEST_DIR + "/rsa_empty_25";
-    removeFile25(rsaDir + "/public.pem"); removeFile25(rsaDir + "/private.pem");
-    removeFile25(badDir + "/public.pem"); removeFile25(badDir + "/private.pem");
-    removeFile25(emptyDir + "/public.pem"); removeFile25(emptyDir + "/private.pem");
-    bool setup = ensurePemDir25(rsaDir, pub, priv)
-              && ensurePemDir25(badDir, "not a public pem", "not a private pem")
-              && ensurePemDir25(emptyDir, "", "");
+    removeFile25(rsaDir + "/public.pem");
+    removeFile25(rsaDir + "/private.pem");
+    removeFile25(badDir + "/public.pem");
+    removeFile25(badDir + "/private.pem");
+    removeFile25(emptyDir + "/public.pem");
+    removeFile25(emptyDir + "/private.pem");
+    bool setup = ensurePemDir25(rsaDir, pub, priv) && ensurePemDir25(badDir, "not a public pem", "not a private pem") &&
+                 ensurePemDir25(emptyDir, "", "");
     if (!setup) {
         test_fail("25e: prepare RSA pem dirs failed");
         (*failed)++;
@@ -218,7 +227,11 @@ static void testRsaPemErrors25(int *passed, int *failed) {
     SymphonyDB *db = nullptr;
     SymphonyError err = sym_db_create_encrypted(encPath.c_str(), rsaDir.c_str(), nullptr, &db);
     bool encOk = (err == SYM_OK && db != nullptr);
-    if (db) { sym_db_exec(db, "CREATE TABLE enc25 (id INTEGER)"); sym_db_close(db); db = nullptr; }
+    if (db) {
+        sym_db_exec(db, "CREATE TABLE enc25 (id INTEGER)");
+        sym_db_close(db);
+        db = nullptr;
+    }
 
     // create_encrypted: 公钥解析失败 + open 失败 + .key 写入失败
     err = sym_db_create_encrypted(dbPath("test_25_enc_badpub").c_str(), badDir.c_str(), nullptr, &db);
@@ -231,11 +244,14 @@ static void testRsaPemErrors25(int *passed, int *failed) {
     const char *keyDirName = "test_25_enc_keydir";
     test_cleanupFile(keyDirName);
     std::string keyDirPath = dbPath(keyDirName);
-    removeFile25(keyDirPath + ".key"); removeDir25(keyDirPath + ".key");
+    removeFile25(keyDirPath + ".key");
+    removeDir25(keyDirPath + ".key");
     bool madeKeyDir = test_makeDir((keyDirPath + ".key").c_str());
     err = sym_db_create_encrypted(keyDirPath.c_str(), rsaDir.c_str(), nullptr, &db);
     bool keyDirOk = (madeKeyDir && err != SYM_OK && db == nullptr);
-    removeFile25(keyDirPath); removeDir25(keyDirPath + ".key"); test_cleanupFile(keyDirName);
+    removeFile25(keyDirPath);
+    removeDir25(keyDirPath + ".key");
+    test_cleanupFile(keyDirName);
 
     // open_encrypted: 缺 .key / private.pem 为空 / 解密失败 / sqlite open 失败
     err = sym_db_open_encrypted(dbPath("test_25_open_missing").c_str(), rsaDir.c_str(), nullptr, &db);
@@ -247,7 +263,8 @@ static void testRsaPemErrors25(int *passed, int *failed) {
     bool copiedEmpty = copyFile25(encPath + ".key", emptyPath + ".key");
     err = sym_db_open_encrypted(emptyPath.c_str(), emptyDir.c_str(), nullptr, &db);
     bool emptyPrivOk = (copiedEmpty && err == SYM_ERR_ENCRYPT && db == nullptr);
-    removeFile25(emptyPath + ".key"); test_cleanupFile(emptyName);
+    removeFile25(emptyPath + ".key");
+    test_cleanupFile(emptyName);
 
     const char *badKeyName = "test_25_open_badkey";
     std::string badKeyPath = dbPath(badKeyName);
@@ -255,14 +272,17 @@ static void testRsaPemErrors25(int *passed, int *failed) {
     writeFile25(badKeyPath + ".key", std::string("SYMKSYME", 8) + "12345678");
     err = sym_db_open_encrypted(badKeyPath.c_str(), rsaDir.c_str(), nullptr, &db);
     bool badKeyOk = (err == SYM_ERR_KEY && db == nullptr);
-    removeFile25(badKeyPath + ".key"); test_cleanupFile(badKeyName);
+    removeFile25(badKeyPath + ".key");
+    test_cleanupFile(badKeyName);
 
     std::string openDir = TEST_DIR + "/open_enc_dir_25";
-    removeFile25(openDir + ".key"); removeDir25(openDir);
+    removeFile25(openDir + ".key");
+    removeDir25(openDir);
     bool madeOpenDir = test_makeDir(openDir.c_str()) && copyFile25(encPath + ".key", openDir + ".key");
     err = sym_db_open_encrypted(openDir.c_str(), rsaDir.c_str(), nullptr, &db);
     bool openDirOk = (madeOpenDir && err == SYM_ERR_OPEN && db == nullptr);
-    removeFile25(openDir + ".key"); removeDir25(openDir);
+    removeFile25(openDir + ".key");
+    removeDir25(openDir);
 
     // create_with_pem / open_with_pem 错误路径 + 有效 .key 来源
     const char *pemInvName = "test_25_pem_invalid";
@@ -277,18 +297,24 @@ static void testRsaPemErrors25(int *passed, int *failed) {
     const char *pemKeyDirName = "test_25_pem_keydir";
     test_cleanupFile(pemKeyDirName);
     std::string pemKeyDir = dbPath(pemKeyDirName);
-    removeFile25(pemKeyDir + ".key"); removeDir25(pemKeyDir + ".key");
+    removeFile25(pemKeyDir + ".key");
+    removeDir25(pemKeyDir + ".key");
     bool madePemKeyDir = test_makeDir((pemKeyDir + ".key").c_str());
     err = sym_db_create_with_pem(pemKeyDir.c_str(), pub.c_str(), priv.c_str(), &db);
     bool pemKeyDirOk = (madePemKeyDir && err != SYM_OK && db == nullptr);
-    removeFile25(pemKeyDir); removeDir25(pemKeyDir + ".key"); test_cleanupFile(pemKeyDirName);
+    removeFile25(pemKeyDir);
+    removeDir25(pemKeyDir + ".key");
+    test_cleanupFile(pemKeyDirName);
 
     const char *pemOkName = "test_25_pem_ok";
     test_cleanupFile(pemOkName);
     std::string pemOkPath = dbPath(pemOkName);
     err = sym_db_create_with_pem(pemOkPath.c_str(), pub.c_str(), priv.c_str(), &db);
     bool pemOk = (err == SYM_OK && db != nullptr);
-    if (db) { sym_db_close(db); db = nullptr; }
+    if (db) {
+        sym_db_close(db);
+        db = nullptr;
+    }
 
     err = sym_db_open_with_pem(dbPath("test_25_open_pem_missing").c_str(), priv.c_str(), &db);
     bool pemMissOk = (err == SYM_ERR_NOT_FOUND && db == nullptr);
@@ -299,14 +325,17 @@ static void testRsaPemErrors25(int *passed, int *failed) {
     writeFile25(pemBadKeyPath + ".key", std::string("SYMKSYME", 8) + "12345678");
     err = sym_db_open_with_pem(pemBadKeyPath.c_str(), priv.c_str(), &db);
     bool pemBadKeyOk = (err == SYM_ERR_KEY && db == nullptr);
-    removeFile25(pemBadKeyPath + ".key"); test_cleanupFile(pemBadKeyName);
+    removeFile25(pemBadKeyPath + ".key");
+    test_cleanupFile(pemBadKeyName);
 
     std::string pemDir = TEST_DIR + "/open_pem_dir_25";
-    removeFile25(pemDir + ".key"); removeDir25(pemDir);
+    removeFile25(pemDir + ".key");
+    removeDir25(pemDir);
     bool madePemDir = pemOk && test_makeDir(pemDir.c_str()) && copyFile25(pemOkPath + ".key", pemDir + ".key");
     err = sym_db_open_with_pem(pemDir.c_str(), priv.c_str(), &db);
     bool pemDirOk = (madePemDir && err == SYM_ERR_OPEN && db == nullptr);
-    removeFile25(pemDir + ".key"); removeDir25(pemDir);
+    removeFile25(pemDir + ".key");
+    removeDir25(pemDir);
 
     // builtin RSA 创建/打开错误路径 + open_builtin_with_key 成功与失败
     std::string builtinNested = TEST_DIR + "/missing_dir_25/builtin.db";
@@ -316,18 +345,25 @@ static void testRsaPemErrors25(int *passed, int *failed) {
     const char *bKeyDirName = "test_25_builtin_keydir";
     test_cleanupFile(bKeyDirName);
     std::string bKeyDir = dbPath(bKeyDirName);
-    removeFile25(bKeyDir + ".key"); removeDir25(bKeyDir + ".key");
+    removeFile25(bKeyDir + ".key");
+    removeDir25(bKeyDir + ".key");
     bool madeBKeyDir = test_makeDir((bKeyDir + ".key").c_str());
     err = sym_db_create_builtin(bKeyDir.c_str(), &db);
     bool bKeyDirOk = (madeBKeyDir && err != SYM_OK && db == nullptr);
-    removeFile25(bKeyDir); removeDir25(bKeyDir + ".key"); test_cleanupFile(bKeyDirName);
+    removeFile25(bKeyDir);
+    removeDir25(bKeyDir + ".key");
+    test_cleanupFile(bKeyDirName);
 
     const char *bOkName = "test_25_builtin_ok";
     test_cleanupFile(bOkName);
     std::string bOkPath = dbPath(bOkName);
     err = sym_db_create_builtin(bOkPath.c_str(), &db);
     bool bCreateOk = (err == SYM_OK && db != nullptr);
-    if (db) { sym_db_exec(db, "CREATE TABLE b25 (id INTEGER)"); sym_db_close(db); db = nullptr; }
+    if (db) {
+        sym_db_exec(db, "CREATE TABLE b25 (id INTEGER)");
+        sym_db_close(db);
+        db = nullptr;
+    }
 
     err = sym_db_open_builtin(dbPath("test_25_open_builtin_missing").c_str(), &db);
     bool bMissKeyOk = (err == SYM_ERR_NOT_FOUND && db == nullptr);
@@ -338,14 +374,17 @@ static void testRsaPemErrors25(int *passed, int *failed) {
     writeFile25(bBadKeyPath + ".key", std::string("SYMKSYME", 8) + "12345678");
     err = sym_db_open_builtin(bBadKeyPath.c_str(), &db);
     bool bBadKeyOk = (err == SYM_ERR_KEY && db == nullptr);
-    removeFile25(bBadKeyPath + ".key"); test_cleanupFile(bBadKeyName);
+    removeFile25(bBadKeyPath + ".key");
+    test_cleanupFile(bBadKeyName);
 
     std::string bOpenDir = TEST_DIR + "/open_builtin_dir_25";
-    removeFile25(bOpenDir + ".key"); removeDir25(bOpenDir);
+    removeFile25(bOpenDir + ".key");
+    removeDir25(bOpenDir);
     bool madeBOpenDir = bCreateOk && test_makeDir(bOpenDir.c_str()) && copyFile25(bOkPath + ".key", bOpenDir + ".key");
     err = sym_db_open_builtin(bOpenDir.c_str(), &db);
     bool bOpenDirOk = (madeBOpenDir && err == SYM_ERR_OPEN && db == nullptr);
-    removeFile25(bOpenDir + ".key"); removeDir25(bOpenDir);
+    removeFile25(bOpenDir + ".key");
+    removeDir25(bOpenDir);
 
     err = sym_db_open_builtin_with_key(dbPath("test_25_open_bkey_missing").c_str(), priv.c_str(), &db);
     bool bWithKeyMissOk = (err == SYM_ERR_NOT_FOUND && db == nullptr);
@@ -355,27 +394,39 @@ static void testRsaPemErrors25(int *passed, int *failed) {
 
     err = sym_db_open_builtin_with_key(bOkPath.c_str(), priv.c_str(), &db);
     bool bWithKeyOk = (err == SYM_OK && db != nullptr);
-    if (db) { sym_db_close(db); db = nullptr; }
+    if (db) {
+        sym_db_close(db);
+        db = nullptr;
+    }
 
     std::string bWithKeyDir = TEST_DIR + "/open_bkey_dir_25";
-    removeFile25(bWithKeyDir + ".key"); removeDir25(bWithKeyDir);
-    bool madeBWithKeyDir = bCreateOk && test_makeDir(bWithKeyDir.c_str()) && copyFile25(bOkPath + ".key", bWithKeyDir + ".key");
+    removeFile25(bWithKeyDir + ".key");
+    removeDir25(bWithKeyDir);
+    bool madeBWithKeyDir =
+        bCreateOk && test_makeDir(bWithKeyDir.c_str()) && copyFile25(bOkPath + ".key", bWithKeyDir + ".key");
     err = sym_db_open_builtin_with_key(bWithKeyDir.c_str(), priv.c_str(), &db);
     bool bWithKeyDirOk = (madeBWithKeyDir && err == SYM_ERR_OPEN && db == nullptr);
-    removeFile25(bWithKeyDir + ".key"); removeDir25(bWithKeyDir);
+    removeFile25(bWithKeyDir + ".key");
+    removeDir25(bWithKeyDir);
 
     expect25(encOk && badPubOk && badPathOk && keyDirOk && missKeyOk && emptyPrivOk && badKeyOk && openDirOk &&
-             pemInvOk && pemNestedOk && pemKeyDirOk && pemOk && pemMissOk && pemBadKeyOk && pemDirOk &&
-             bNestedOk && bKeyDirOk && bCreateOk && bMissKeyOk && bBadKeyOk && bOpenDirOk &&
-             bWithKeyMissOk && bWithKeyBadPrivOk && bWithKeyOk && bWithKeyDirOk,
+                 pemInvOk && pemNestedOk && pemKeyDirOk && pemOk && pemMissOk && pemBadKeyOk && pemDirOk && bNestedOk &&
+                 bKeyDirOk && bCreateOk && bMissKeyOk && bBadKeyOk && bOpenDirOk && bWithKeyMissOk &&
+                 bWithKeyBadPrivOk && bWithKeyOk && bWithKeyDirOk,
              "25e: RSA/PEM/builtin create/open failure cleanup paths", passed, failed);
 
     test_cleanupFile(encName);
     test_cleanupFile(pemOkName);
     test_cleanupFile(bOkName);
-    removeFile25(rsaDir + "/public.pem"); removeFile25(rsaDir + "/private.pem"); removeDir25(rsaDir);
-    removeFile25(badDir + "/public.pem"); removeFile25(badDir + "/private.pem"); removeDir25(badDir);
-    removeFile25(emptyDir + "/public.pem"); removeFile25(emptyDir + "/private.pem"); removeDir25(emptyDir);
+    removeFile25(rsaDir + "/public.pem");
+    removeFile25(rsaDir + "/private.pem");
+    removeDir25(rsaDir);
+    removeFile25(badDir + "/public.pem");
+    removeFile25(badDir + "/private.pem");
+    removeDir25(badDir);
+    removeFile25(emptyDir + "/public.pem");
+    removeFile25(emptyDir + "/private.pem");
+    removeDir25(emptyDir);
 }
 
 // ---------------------------------------------------------------------------
@@ -397,33 +448,52 @@ static void testExecQueryPaths25(int *passed, int *failed) {
     // typed params: INT64 + TEXT + DOUBLE + BLOB + NULL + invalid type
     int64_t id1 = 1;
     SymParam p1[4] = {};
-    p1[0].type = SYM_PARAM_INT64; p1[0].data = &id1;
-    p1[1].type = SYM_PARAM_DOUBLE; double dv = 3.5; p1[1].data = &dv;
-    p1[2].type = SYM_PARAM_BLOB; static const unsigned char blob[] = {'a', 0, 'b'}; p1[2].data = blob; p1[2].len = 3;
-    p1[3].type = SYM_PARAM_TEXT; p1[3].data = "one"; p1[3].len = 3;
+    p1[0].type = SYM_PARAM_INT64;
+    p1[0].data = &id1;
+    p1[1].type = SYM_PARAM_DOUBLE;
+    double dv = 3.5;
+    p1[1].data = &dv;
+    p1[2].type = SYM_PARAM_BLOB;
+    static const unsigned char blob[] = {'a', 0, 'b'};
+    p1[2].data = blob;
+    p1[2].len = 3;
+    p1[3].type = SYM_PARAM_TEXT;
+    p1[3].data = "one";
+    p1[3].len = 3;
     ok = ok && sym_db_exec_typed_params(db, "INSERT INTO q25 VALUES (?, ?, ?, ?)", p1, 4) == SYM_OK;
 
     SymParam p2[4] = {};
     int64_t id2 = 2;
-    p2[0].type = SYM_PARAM_INT64; p2[0].data = &id2;
-    p2[1].type = SYM_PARAM_DOUBLE; double dv2 = 7.25; p2[1].data = &dv2;
+    p2[0].type = SYM_PARAM_INT64;
+    p2[0].data = &id2;
+    p2[1].type = SYM_PARAM_DOUBLE;
+    double dv2 = 7.25;
+    p2[1].data = &dv2;
     p2[2].type = SYM_PARAM_NULL;
-    p2[3].type = SYM_PARAM_TEXT; p2[3].data = "two"; p2[3].len = 3;
+    p2[3].type = SYM_PARAM_TEXT;
+    p2[3].data = "two";
+    p2[3].len = 3;
     ok = ok && sym_db_exec_typed_params(db, "INSERT INTO q25 VALUES (?, ?, ?, ?)", p2, 4) == SYM_OK;
 
     SymParam p3[4] = {};
     int64_t id3 = 3;
-    p3[0].type = SYM_PARAM_INT64; p3[0].data = &id3;
+    p3[0].type = SYM_PARAM_INT64;
+    p3[0].data = &id3;
     p3[1].type = SYM_PARAM_NULL;
     p3[2].type = SYM_PARAM_NULL;
-    p3[3].type = SYM_PARAM_TEXT; p3[3].data = "three"; p3[3].len = 5;
+    p3[3].type = SYM_PARAM_TEXT;
+    p3[3].data = "three";
+    p3[3].len = 5;
     ok = ok && sym_db_exec_typed_params(db, "INSERT INTO q25 VALUES (?, ?, ?, ?)", p3, 4) == SYM_OK;
 
     // prepare 失败与 step 约束失败（SQL 占位符/参数个数必须与数组长度一致，避免越界读）
     ok = ok && sym_db_exec_typed_params(db, "NOT VALID SQL", nullptr, 0) == SYM_ERR_SQL;
     SymParam dup[2] = {};
-    dup[0].type = SYM_PARAM_INT64; dup[0].data = &id1;
-    dup[1].type = SYM_PARAM_TEXT; dup[1].data = "dup"; dup[1].len = 3;
+    dup[0].type = SYM_PARAM_INT64;
+    dup[0].data = &id1;
+    dup[1].type = SYM_PARAM_TEXT;
+    dup[1].data = "dup";
+    dup[1].len = 3;
     ok = ok && sym_db_exec_typed_params(db, "INSERT INTO q25 (id, v) VALUES (?, ?)", dup, 2) != SYM_OK; // 主键约束失败
 
     // exec_params prepare/step 错误
@@ -435,8 +505,11 @@ static void testExecQueryPaths25(int *passed, int *failed) {
     // 兼容别名 sym_db_bind_params（typed params 旧名称）
     SymParam bindParams[2] = {};
     int64_t id4 = 4;
-    bindParams[0].type = SYM_PARAM_INT64; bindParams[0].data = &id4;
-    bindParams[1].type = SYM_PARAM_TEXT; bindParams[1].data = "legacy"; bindParams[1].len = 6;
+    bindParams[0].type = SYM_PARAM_INT64;
+    bindParams[0].data = &id4;
+    bindParams[1].type = SYM_PARAM_TEXT;
+    bindParams[1].data = "legacy";
+    bindParams[1].len = 6;
     ok = ok && sym_db_bind_params(db, "INSERT INTO q25 (id, v) VALUES (?, ?)", bindParams, 2) == SYM_OK;
 
     // 查询：提前终止、进度回调、非法 SQL
@@ -453,21 +526,22 @@ static void testExecQueryPaths25(int *passed, int *failed) {
 
     // query_params：非法 SQL、正常/早停/进度、step 约束失败
     const char *qparams[1] = {"2"};
-    ok = ok && sym_db_query_params(db, "SELECT FROM broken", qparams, 0, nullptr, nullptr, nullptr, nullptr, 0) == SYM_ERR_SQL;
+    ok = ok && sym_db_query_params(db, "SELECT FROM broken", qparams, 0, nullptr, nullptr, nullptr, nullptr, 0) ==
+                   SYM_ERR_SQL;
     QueryCtx25 pfull;
     int pprog = 0;
-    ok = ok && sym_db_query_params(db, "SELECT id, v FROM q25 WHERE id >= ? ORDER BY id",
-                                   qparams, 1, rowCb25, &pfull, progCb25, &pprog, 1) == SYM_OK;
+    ok = ok && sym_db_query_params(db, "SELECT id, v FROM q25 WHERE id >= ? ORDER BY id", qparams, 1, rowCb25, &pfull,
+                                   progCb25, &pprog, 1) == SYM_OK;
     ok = ok && pfull.rows == 3 && pprog >= 4;
     const char *oneParam[1] = {"1"};
     QueryCtx25 pstop;
     pstop.stopAfter = 1;
-    ok = ok && sym_db_query_params(db, "SELECT id FROM q25 ORDER BY id", oneParam, 0,
-                                   rowCb25, &pstop, nullptr, nullptr, 0) == SYM_OK;
+    ok = ok && sym_db_query_params(db, "SELECT id FROM q25 ORDER BY id", oneParam, 0, rowCb25, &pstop, nullptr, nullptr,
+                                   0) == SYM_OK;
     ok = ok && pstop.rows == 1;
     const char *dupQ[1] = {"1"};
-    ok = ok && sym_db_query_params(db, "INSERT INTO q25 (id, v) VALUES (?, 'y')", dupQ, 1,
-                                   nullptr, nullptr, nullptr, nullptr, 0) == SYM_ERR_SQL;
+    ok = ok && sym_db_query_params(db, "INSERT INTO q25 (id, v) VALUES (?, 'y')", dupQ, 1, nullptr, nullptr, nullptr,
+                                   nullptr, 0) == SYM_ERR_SQL;
 
     expect25(ok, "25f: typed params/exec_params/query/query_params error and callback paths", passed, failed);
 
@@ -478,16 +552,11 @@ static void testExecQueryPaths25(int *passed, int *failed) {
     if (asyncOk) {
         asyncOk = sym_async_query_batch(db, "SELECT id, v FROM q25 ORDER BY id", &handle, &progress) == SYM_OK;
         asyncOk = asyncOk && handle != nullptr && sym_query_row_count(handle) == 4 &&
-                  sym_query_col_count(handle) == 2 &&
-                  sym_query_get(handle, 0, 1) != nullptr &&
-                  strcmp(sym_query_get(handle, 0, 1), "one") == 0 &&
-                  sym_query_col_name(handle, 1) != nullptr &&
-                  strcmp(sym_query_col_name(handle, 1), "v") == 0 &&
-                  sym_query_get(handle, -1, 0) == nullptr &&
-                  sym_query_get(handle, 99, 0) == nullptr &&
-                  sym_query_get(handle, 0, 99) == nullptr &&
-                  sym_query_col_name(handle, -1) == nullptr &&
-                  sym_query_col_name(handle, 99) == nullptr;
+                  sym_query_col_count(handle) == 2 && sym_query_get(handle, 0, 1) != nullptr &&
+                  strcmp(sym_query_get(handle, 0, 1), "one") == 0 && sym_query_col_name(handle, 1) != nullptr &&
+                  strcmp(sym_query_col_name(handle, 1), "v") == 0 && sym_query_get(handle, -1, 0) == nullptr &&
+                  sym_query_get(handle, 99, 0) == nullptr && sym_query_get(handle, 0, 99) == nullptr &&
+                  sym_query_col_name(handle, -1) == nullptr && sym_query_col_name(handle, 99) == nullptr;
         sym_query_free(handle);
         asyncOk = asyncOk && progress.finished == 1 && progress.currentRow == 4;
         SymQueryProgress pNull = sym_query_progress(nullptr);
@@ -495,8 +564,7 @@ static void testExecQueryPaths25(int *passed, int *failed) {
         sym_async_stop(db);
     }
     bool nullHandlesOk = sym_query_row_count(nullptr) == 0 && sym_query_col_count(nullptr) == 0 &&
-                         sym_query_get(nullptr, 0, 0) == nullptr &&
-                         sym_query_col_name(nullptr, 0) == nullptr;
+                         sym_query_get(nullptr, 0, 0) == nullptr && sym_query_col_name(nullptr, 0) == nullptr;
     sym_query_free(nullptr);
     expect25(asyncOk && nullHandlesOk, "25g: async_query_batch handles + bounds + null handling", passed, failed);
 
@@ -506,8 +574,8 @@ static void testExecQueryPaths25(int *passed, int *failed) {
     int verLegacyNull = sym_db_current_sym_key_version(nullptr);
     int keyMiss = sym_db_get_sym_key(db, 99, keyBuf, 32);
     int keySmall = sym_db_get_sym_key(db, 1, keyBuf, 8);
-    expect25(verLegacy == sym_db_get_sym_key_version(db) && verLegacyNull == -1 &&
-             keyMiss == -1 && keySmall == -1, "25h: legacy key version alias + missing version", passed, failed);
+    expect25(verLegacy == sym_db_get_sym_key_version(db) && verLegacyNull == -1 && keyMiss == -1 && keySmall == -1,
+             "25h: legacy key version alias + missing version", passed, failed);
 
     // 错误脱敏映射（白盒覆盖全部 SymphonyError 分支）
     bool detailOk = true;
@@ -516,7 +584,8 @@ static void testExecQueryPaths25(int *passed, int *failed) {
     for (int code = 0; code <= 14; code++) {
         db->lastErrorCode = code;
         const char *msg = sym_db_last_error(db);
-        if (!msg || !*msg) detailOk = false;
+        if (!msg || !*msg)
+            detailOk = false;
     }
     sym_db_set_error_detail(0);
     db->lastErrorCode = savedCode;
@@ -537,11 +606,16 @@ static void testExecQueryPaths25(int *passed, int *failed) {
     db = nullptr;
     SymphonyError cErr = sym_db_create_ex(dbPath(legacyName).c_str(), &cfg, 0, &db);
     bool legacyOk = (cErr == SYM_OK && db != nullptr);
-    if (db) { sym_db_close(db); db = nullptr; }
+    if (db) {
+        sym_db_close(db);
+        db = nullptr;
+    }
     SymphonyError oErr = sym_db_open_ex(dbPath(legacyName).c_str(), &cfg, &db);
-    legacyOk = legacyOk && oErr == SYM_OK && db != nullptr &&
-               sym_db_current_sym_key_version(db) == 0;
-    if (db) { sym_db_close(db); db = nullptr; }
+    legacyOk = legacyOk && oErr == SYM_OK && db != nullptr && sym_db_current_sym_key_version(db) == 0;
+    if (db) {
+        sym_db_close(db);
+        db = nullptr;
+    }
     expect25(legacyOk, "25j: deprecated sym_db_create_ex/open_ex/current_sym_key_version aliases", passed, failed);
     test_cleanupFile(legacyName);
 }
@@ -567,17 +641,16 @@ static void testEncMetaErrors25(int *passed, int *failed) {
     SymphonyError e1 = b3 ? sym_db_set_encrypted_column(db, "t", "c", 1, 1, nullptr) : SYM_OK;
     bool b4 = b3 && e1 == SYM_ERR_SQL;
     bool b5 = sym_db_exec(db, "DROP TABLE IF EXISTS _sym_enc_meta") == SYM_OK;
-    bool b6 = b5 && sym_db_exec(db,
-        "CREATE TABLE _sym_enc_meta ("
-        "table_name TEXT NOT NULL, column_name TEXT, key_version INTEGER NOT NULL DEFAULT 1,"
-        "key_mode INTEGER, public_pem TEXT, extra TEXT NOT NULL)") == SYM_OK;
+    bool b6 =
+        b5 && sym_db_exec(db, "CREATE TABLE _sym_enc_meta ("
+                              "table_name TEXT NOT NULL, column_name TEXT, key_version INTEGER NOT NULL DEFAULT 1,"
+                              "key_mode INTEGER, public_pem TEXT, extra TEXT NOT NULL)") == SYM_OK;
     SymphonyError e2 = b6 ? sym_db_set_encrypted_column(db, "t", "c", 1, 1, nullptr) : SYM_OK;
     bool b7 = b6 && e2 == SYM_ERR_SQL;
     bool ok = b1 && b4 && b7;
     if (!ok) {
-        std::printf("  25k debug: b1=%d b2=%d b3=%d e1=%d b4=%d b5=%d b6=%d err=%s e2=%d b7=%d\n",
-                    (int) b1, (int) b2, (int) b3, (int) e1, (int) b4, (int) b5, (int) b6,
-                    sym_db_last_error(db), (int) e2, (int) b7);
+        std::printf("  25k debug: b1=%d b2=%d b3=%d e1=%d b4=%d b5=%d b6=%d err=%s e2=%d b7=%d\n", (int)b1, (int)b2,
+                    (int)b3, (int)e1, (int)b4, (int)b5, (int)b6, sym_db_last_error(db), (int)e2, (int)b7);
     }
 
     expect25(ok, "25k: malformed _sym_enc_meta prepare/step failure paths", passed, failed);
@@ -592,7 +665,8 @@ static void testConfigModes25(int *passed, int *failed) {
     std::string pub = loadBuiltinPublicKey();
     std::string priv = loadBuiltinPrivateKey();
     std::string rsaDir = TEST_DIR + "/rsa_mode_25";
-    removeFile25(rsaDir + "/public.pem"); removeFile25(rsaDir + "/private.pem");
+    removeFile25(rsaDir + "/public.pem");
+    removeFile25(rsaDir + "/private.pem");
     bool prep = ensurePemDir25(rsaDir, pub, priv);
 
     // keyMode=3 无效/空 private PEM
@@ -629,7 +703,8 @@ static void testConfigModes25(int *passed, int *failed) {
     if (k1OpenOk) {
         k1OpenOk = (sym_db_get_encrypt_mode(db) == SYM_MODE_COLUMN);
         bool asyncOk = (sym_async_start(db) == SYM_OK);
-        if (asyncOk) sym_async_stop(db); // 保留 reader
+        if (asyncOk)
+            sym_async_stop(db); // 保留 reader
         bool lockOk = (sym_db_lock(db) == SYM_OK && sym_db_is_locked(db) == 1);
         bool unlockOk = (lockOk && sym_db_unlock(db, nullptr, 0) == SYM_OK && sym_db_is_locked(db) == 0);
         k1OpenOk = k1OpenOk && asyncOk && lockOk && unlockOk;
@@ -658,7 +733,8 @@ static void testConfigModes25(int *passed, int *failed) {
     bool k3OpenOk = (e6 == SYM_OK && db != nullptr);
     if (k3OpenOk) {
         bool asyncStart = (sym_async_start(db) == SYM_OK);
-        if (asyncStart) sym_async_stop(db); // 保留 reader 用于 rekey 重建
+        if (asyncStart)
+            sym_async_stop(db); // 保留 reader 用于 rekey 重建
         SymphonyError rekeyErr = sym_db_rekey(db, K25B, 32);
         SymphonyError bakErr = sym_db_backup(db, dbPath(k3BakName).c_str());
         k3OpenOk = asyncStart && rekeyErr == SYM_OK && bakErr == SYM_OK;
@@ -667,7 +743,10 @@ static void testConfigModes25(int *passed, int *failed) {
     }
     SymphonyError e7 = sym_db_open_with_config(dbPath(k3Name).c_str(), &k3, &db);
     bool k3ReopenOk = (e7 == SYM_OK && db != nullptr);
-    if (db) { sym_db_close(db); db = nullptr; }
+    if (db) {
+        sym_db_close(db);
+        db = nullptr;
+    }
     test_cleanupFile(k3Name);
     test_cleanupFile(k3BakName);
 
@@ -676,13 +755,19 @@ static void testConfigModes25(int *passed, int *failed) {
     test_cleanupFile(rawName);
     SymphonyError e8 = sym_db_create_encrypted(dbPath(rawName).c_str(), rsaDir.c_str(), nullptr, &db);
     bool rawCreate = (e8 == SYM_OK && db != nullptr);
-    if (db) { sym_db_close(db); db = nullptr; }
+    if (db) {
+        sym_db_close(db);
+        db = nullptr;
+    }
     SymEncryptConfig fb = {};
     fb.mode = SYM_MODE_WHOLE_DB;
     fb.storage_dir = rsaDir.c_str();
     SymphonyError e9 = sym_db_open_with_config(dbPath(rawName).c_str(), &fb, &db);
     bool rawOpen = (rawCreate && e9 == SYM_OK && db != nullptr);
-    if (db) { sym_db_close(db); db = nullptr; }
+    if (db) {
+        sym_db_close(db);
+        db = nullptr;
+    }
     test_cleanupFile(rawName);
 
     // sidecar 写失败：普通 key_mode=0、password 非法路径、password 写 sidecar 失败
@@ -703,7 +788,7 @@ static void testConfigModes25(int *passed, int *failed) {
     SymEncryptConfig pbad = {};
     pbad.mode = SYM_MODE_WHOLE_DB;
     pbad.master_key = PW25;
-    pbad.master_key_len = (int) strlen(PW25);
+    pbad.master_key_len = (int)strlen(PW25);
     pbad.kdf_iterations = 1000;
     std::string nestedPw = TEST_DIR + "/missing_dir_25/pw.db";
     SymphonyError e11 = sym_db_create_with_config(nestedPw.c_str(), &pbad, 4, &db);
@@ -733,8 +818,8 @@ static void testConfigModes25(int *passed, int *failed) {
     removeFile25(mixPath + ".sym");
     test_cleanupFile(mixName);
 
-    expect25(prep && k3BadOk && k3NullOk && k1CreateOk && k1OpenOk && k3CreateOk && k3OpenOk &&
-             k3ReopenOk && rawOpen && badSym0 && pwBadPath && pwBadSym && mixOk,
+    expect25(prep && k3BadOk && k3NullOk && k1CreateOk && k1OpenOk && k3CreateOk && k3OpenOk && k3ReopenOk && rawOpen &&
+                 badSym0 && pwBadPath && pwBadSym && mixOk,
              "25l: config keyMode1/3 + sidecar failure + v2 mismatch paths", passed, failed);
 
     removeFile25(rsaDir + "/public.pem");
@@ -753,7 +838,7 @@ static void testPasswordLifecycle25(int *passed, int *failed) {
     SymEncryptConfig cfg = {};
     cfg.mode = SYM_MODE_WHOLE_DB;
     cfg.master_key = PW25;
-    cfg.master_key_len = (int) strlen(PW25);
+    cfg.master_key_len = (int)strlen(PW25);
     cfg.kdf_iterations = 1000;
 
     SymphonyDB *db = nullptr;
@@ -785,7 +870,7 @@ static void testPasswordLifecycle25(int *passed, int *failed) {
         // change_password 写 sidecar 目标为目录 -> MoveFileEx/rename 失败
         removeFile25(symPath);
         bool madeSymDir = test_makeDir(symPath.c_str());
-        SymphonyError chErr = sym_db_change_password(db, PW25B, (int) strlen(PW25B));
+        SymphonyError chErr = sym_db_change_password(db, PW25B, (int)strlen(PW25B));
         changeFailOk = (madeSymDir && chErr == SYM_ERR_METADATA);
         removeDir25(symPath);
         writeFile25(symPath, symData); // 还原旧口令的有效 sidecar
@@ -802,11 +887,12 @@ static void testPasswordLifecycle25(int *passed, int *failed) {
 
         // 带 reader 的 lock 与 unlock：锁后把 db 路径变成目录 -> openHandleWithKey 失败
         bool asyncStart = (sym_async_start(db) == SYM_OK);
-        if (asyncStart) sym_async_stop(db); // 保留 reader
+        if (asyncStart)
+            sym_async_stop(db); // 保留 reader
         bool lockOk = (asyncStart && sym_db_lock(db) == SYM_OK && sym_db_is_locked(db) == 1);
         removeFile25(path);
         bool madeDbDir = test_makeDir(path.c_str());
-        SymphonyError unErr = sym_db_unlock(db, PW25, (int) strlen(PW25));
+        SymphonyError unErr = sym_db_unlock(db, PW25, (int)strlen(PW25));
         lockFailOk = (lockOk && madeDbDir && unErr == SYM_ERR_OPEN && sym_db_is_locked(db) == 1);
         removeDir25(path);
         sym_db_close(db);
@@ -858,8 +944,8 @@ static void testPasswordLifecycle25(int *passed, int *failed) {
     bool rkBadOk = (rkBadCreate && rkBadErr == SYM_ERR_KEY);
     test_cleanupFile(rkBadName);
 
-    expect25(createOk && tamperOk && openOk && changeFailOk && rotateFailOk && lockFailOk &&
-             rkOk && rkReopen && rkBadOk,
+    expect25(createOk && tamperOk && openOk && changeFailOk && rotateFailOk && lockFailOk && rkOk && rkReopen &&
+                 rkBadOk,
              "25m: password v2 HMAC tamper + sidecar write failures + lock/unlock + rekey", passed, failed);
 }
 
@@ -884,13 +970,16 @@ static void testAsyncBufferBackup25(int *passed, int *failed) {
         SymphonyError bufWrite = sym_buffer_write(db, "INSERT INTO missing_table_25 VALUES (1)");
         bool drained = false;
         for (int i = 0; i < 400; i++) {
-            if (sym_async_pending(db) == 0) { drained = true; break; }
+            if (sym_async_pending(db) == 0) {
+                drained = true;
+                break;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         bool bufStop = (sym_buffer_stop(db) == SYM_OK);
         bool asyncStop = (sym_async_stop(db) == SYM_OK);
-        asyncOk = asyncOk && firstStart && doubleStart && stop1 && submitAfterStop && restart &&
-                  bufStart && bufWrite == SYM_OK && drained && bufStop && asyncStop;
+        asyncOk = asyncOk && firstStart && doubleStart && stop1 && submitAfterStop && restart && bufStart &&
+                  bufWrite == SYM_OK && drained && bufStop && asyncStop;
         sym_db_close(db);
         db = nullptr;
     }
@@ -959,13 +1048,17 @@ static void testAsyncBufferBackup25(int *passed, int *failed) {
         const char *bakOutName = "test_25_bak_out";
         test_cleanupFile(bakOutName);
         std::string bakOutPath = dbPath(bakOutName);
-        removeFile25(bakOutPath); removeFile25(bakOutPath + ".sym"); removeFile25(bakOutPath + ".key");
+        removeFile25(bakOutPath);
+        removeFile25(bakOutPath + ".sym");
+        removeFile25(bakOutPath + ".key");
         removeDir25(bakOutPath + ".sym");
         bool madeSymDest = test_makeDir((bakOutPath + ".sym").c_str());
         SymphonyError bs = sym_db_backup(db, bakOutPath.c_str());
         bool bakSymFailOk = (madeSymDest && bs == SYM_ERR_METADATA);
         removeDir25(bakOutPath + ".sym");
-        removeFile25(bakOutPath); removeFile25(bakOutPath + ".sym"); removeFile25(bakOutPath + ".key");
+        removeFile25(bakOutPath);
+        removeFile25(bakOutPath + ".sym");
+        removeFile25(bakOutPath + ".key");
         test_cleanupFile(bakOutName);
         bakEdgeOk = bakEdgeOk && bakDirOk && bakSymFailOk;
         sym_db_close(db);
@@ -1020,8 +1113,8 @@ static void testAsyncBufferBackup25(int *passed, int *failed) {
     test_cleanupFile(bTwiceOutName);
 
     if (!(bakEdgeOk && missOk && corruptOk && twiceOk)) {
-        std::printf("  25q debug: bakEdgeOk=%d missOk=%d corruptOk=%d twiceOk=%d\n",
-                    (int) bakEdgeOk, (int) missOk, (int) corruptOk, (int) twiceOk);
+        std::printf("  25q debug: bakEdgeOk=%d missOk=%d corruptOk=%d twiceOk=%d\n", (int)bakEdgeOk, (int)missOk,
+                    (int)corruptOk, (int)twiceOk);
     }
     expect25(bakEdgeOk && missOk && corruptOk && twiceOk,
              "25q: backup destination/sidecar/missing-key/corrupt-key/repeat paths", passed, failed);
@@ -1036,23 +1129,75 @@ static void testColCryptoEnv25(int *passed, int *failed) {
     std::string bogus = TEST_DIR + "/no_such_crypto_25/SymphonyCrypto.dll";
     setEnv25("SYMPHONY_CRYPTO_DLL_PATH", bogus);
 
-    SymColCrypto *ctx = sym_col_create("t25", "c25", SYM_COL_KEYMODE_BUILTIN,
-                                       nullptr, nullptr, nullptr, nullptr);
+    SymColCrypto *ctx = sym_col_create("t25", "c25", SYM_COL_KEYMODE_BUILTIN, nullptr, nullptr, nullptr, nullptr);
     bool failOk = (ctx == nullptr);
     int gen = sym_col_generate_key("t25", "c25");
     bool genFailOk = (gen != 0);
-    if (ctx) sym_col_destroy(ctx);
+    if (ctx)
+        sym_col_destroy(ctx);
 
-    if (oldEnv) setEnv25("SYMPHONY_CRYPTO_DLL_PATH", saved);
-    else unsetEnv25("SYMPHONY_CRYPTO_DLL_PATH");
+    if (oldEnv)
+        setEnv25("SYMPHONY_CRYPTO_DLL_PATH", saved);
+    else
+        unsetEnv25("SYMPHONY_CRYPTO_DLL_PATH");
 
-    SymColCrypto *okCtx = sym_col_create("t25", "c25", SYM_COL_KEYMODE_BUILTIN,
-                                         nullptr, nullptr, nullptr, nullptr);
+    SymColCrypto *okCtx = sym_col_create("t25", "c25", SYM_COL_KEYMODE_BUILTIN, nullptr, nullptr, nullptr, nullptr);
     bool restoreOk = (okCtx != nullptr);
-    if (okCtx) sym_col_destroy(okCtx);
+    if (okCtx)
+        sym_col_destroy(okCtx);
 
-    expect25(failOk && genFailOk && restoreOk,
-             "25r: invalid SymphonyCrypto path cleanup + env restore", passed, failed);
+    expect25(failOk && genFailOk && restoreOk, "25r: invalid SymphonyCrypto path cleanup + env restore", passed,
+             failed);
+}
+
+static void testMemoryHygiene25(int *passed, int *failed) {
+    char buf[64];
+    memset(buf, 0x5A, sizeof(buf));
+    const char *marker = "PLAINTEXT_MEMORY_25";
+    memcpy(buf, marker, strlen(marker));
+    symSecureZeroMemory(buf, sizeof(buf));
+    bool zeroOk = true;
+    for (size_t i = 0; i < sizeof(buf); ++i) {
+        if (buf[i] != '\0') {
+            zeroOk = false;
+            break;
+        }
+    }
+    std::string s = "MIGRATION_SECRET_25_ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    s.reserve(128);
+    symSecureClearString(s);
+    bool strOk = s.empty();
+    sym_free_string(nullptr);
+
+    const char *qName = "test_25_hygiene_query";
+    test_cleanupFile(qName);
+    SymphonyDB *db = nullptr;
+    bool dbOk = sym_db_create_unencrypted(dbPath(qName).c_str(), &db) == SYM_OK && db != nullptr;
+    bool qOk = false;
+    if (dbOk) {
+        qOk = sym_db_exec(db, "CREATE TABLE h25 (v TEXT)") == SYM_OK;
+        std::string big = "HYGIENE_PLAINTEXT_25_";
+        big.append(1024, 'Q');
+        const char *params[1] = {big.c_str()};
+        qOk = qOk && sym_db_exec_params(db, "INSERT INTO h25(v) VALUES (?)", params, 1) == SYM_OK;
+        qOk = qOk && sym_async_start(db) == SYM_OK;
+        SymQueryHandle handle = nullptr;
+        SymQueryProgress progress;
+        if (qOk) {
+            qOk = sym_async_query_batch(db, "SELECT v FROM h25", &handle, &progress) == SYM_OK && handle != nullptr;
+        }
+        if (qOk) {
+            const char *got = sym_query_get(handle, 0, 0);
+            qOk = (got != nullptr && big == got);
+        }
+        if (handle)
+            sym_query_free(handle);
+        sym_db_close(db);
+        db = nullptr;
+    }
+    test_cleanupFile(qName);
+    expect25(zeroOk && strOk && dbOk && qOk,
+             "25s: plaintext zero/secure clear helpers + QueryResult/free_string hygiene", passed, failed);
 }
 
 int run_test_25_coverage_edges(int *passed, int *failed) {
@@ -1064,5 +1209,6 @@ int run_test_25_coverage_edges(int *passed, int *failed) {
     testPasswordLifecycle25(passed, failed);
     testAsyncBufferBackup25(passed, failed);
     testColCryptoEnv25(passed, failed);
+    testMemoryHygiene25(passed, failed);
     return *failed;
 }

@@ -364,6 +364,12 @@ sym_db_create_builtin("mydata.db", &db);
 - **堆叠查询默认禁用**：`sym_db_exec` / `sym_db_exec_params` / `sym_db_exec_typed_params` 均通过 `sqlite3_prepare_v2` + `pzTail` 单语句门禁，`'; DROP TABLE ...'` 返回 `SYM_ERR_SQL`。
 - **LIKE 通配符转义**：`sym_sql_escape_like(input, '\\')` 转义 `%` / `_` / `\`，返回 `malloc` 串，用 `sym_free_string` 释放；查询使用 `... LIKE ? ESCAPE '\'`。
 - **错误信息脱敏**：`sym_db_set_error_detail(1)` 开启后 `sym_db_last_error()` 仅返回通用错误码描述，不泄露 SQL/表名/库结构；`sym_db_last_error_code()` 返回 `SymphonyError` 数值（默认级别 0 为详细模式）。
+- **明文内存擦除边界（plans/22）**：
+  - 所有经 `sym_free_string()` 释放的库分配字符串在释放前执行 `OPENSSL_cleanse`（覆盖正文与结尾 NUL）再 `free`；`sym_col_decrypt()` 返回明文必须用 `sym_free_string()` 释放，直接 `free()` 不保证清零。
+  - `ColCryptoAdapter` 在 `sym_col_decrypt()` 路径复制 DLL 返回明文后，先擦除 DLL 原始缓冲区（含结尾 NUL）再调用 DLL 的 `sym_free_string`；SQLite 侧副本由 `sym_free_string()` 擦除。
+  - 迁移引擎对 `MigValue` 文本/Blob、`MigColSpec` 密钥/密码/私钥副本、摘要行缓冲与 `QueryResult` 结果缓存执行作用域结束清零；`SymphonyDB` 关闭时清零密钥、私钥 PEM、`lastError` 与密钥环。
+  - SymphonyCrypto 源码审计结论：明文返回串均为独立 `malloc`（无 arena/pool），`sym_crypto_free_string` 已以 `OPENSSL_cleanse` 擦除内容；SQLite 适配层额外擦除 DLL 原始返回缓冲，不保留第二份未清零明文。
+  - 边界：仅降低进程用户态堆/栈释放后的残留风险，不保证 swap/core dump/SSD/崩溃转储等物理擦除；`sym_db_query` 回调参数由 SQLite 持有且库不缓存，调用方需自行处理副本；`sym_db_last_error()` 可能包含 SQL 错误文本，应避免在 raw SQL 中拼接敏感字面量。
 
 ### 错误码
 
@@ -412,7 +418,7 @@ sym_db_create_builtin("mydata.db", &db);
 
 ## 测试与 CI
 
-- **测试**：源码拆分为 `test_01`~`test_25`、`test_27_encryption_migration`、`test_28_page_cipher`、`test_col_crypto.c`、`internal/test_26_internal_utils.cpp`、`test_smoke.cpp`，由 `test_main.cpp` 注册并链接为**单一 `test_main.exe`**（33 个注册组）；`test_main` 默认全量，`--only <name>` 跑单体、`--loop <N>` 循环单体/全量、`--help` 列组名；`ctest -C Debug -j4` 共 34 项全部通过（33 个 `--only` 条目 + 1 个全量 `SymphonySQLiteTests`；coverage 补充 `test_25_coverage_edges` 18 项检查 + `test_26_internal_utils` 3 项检查 + `test_28_page_cipher` 13 项页 cipher/迁移检查）
+- **测试**：源码拆分为 `test_01`~`test_25`、`test_27_encryption_migration`、`test_28_page_cipher`、`test_col_crypto.c`、`internal/test_26_internal_utils.cpp`、`test_smoke.cpp`，由 `test_main.cpp` 注册并链接为**单一 `test_main.exe`**（33 个注册组）；`test_main` 默认全量，`--only <name>` 跑单体、`--loop <N>` 循环单体/全量、`--help` 列组名；`ctest -C Debug -j4` 共 34 项全部通过（33 个 `--only` 条目 + 1 个全量 `SymphonySQLiteTests`；coverage 补充 `test_25_coverage_edges` 19 项检查（含 25s 明文内存卫生）+ `test_26_internal_utils` 3 项检查 + `test_28_page_cipher` 13 项页 cipher/迁移检查）
 - **统一测试汇总（plans/20）**：`test_main` 输出组级/断言级 `Passed/Failed/Skipped`、耗时、`=== FAILURES (N) ===`（`group/file:line/message/context/expected/actual/repro/full_log`，字段截断/脱敏/去重，每组≤20/全局≤200）与 `=== SUMMARY ===`；`--loop` 输出每轮摘要与累计；0 断言组判失败；`test_col_crypto.c` 移除 `assert()` abort 改为计数失败；完整日志落盘 `test_output*/.../test_main.log`；CTest 生成 JUnit XML，CI 通过 `scripts/ci_test_summary.py` 写 Step Summary 与精简 `::error` annotations，full log/JUnit 作为 artifact 上传
 - **CTest 分层**：标签 `smoke`（4 项，TIMEOUT 30s）/ `col_crypto`（1 项）/ `full`（27 功能 + 内部工具 + 全量，TIMEOUT 300/60/420s）；`ctest -L smoke` 用于快速主干验证（独立 `.github/workflows/smoke.yml`，`SYMPHONY_BUILD_FULL_TESTS=OFF` 时仍只构建一个 `test_main.exe`）
 - **并行隔离**：CTest 每条 `--only <name>` 通过 `SYMPHONY_TEST_DIR` 使用专属输出目录，多进程调用同一个 `test_main.exe`，支持 `ctest -j4` 无冲突并行
