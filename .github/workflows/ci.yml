@@ -17,15 +17,8 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
     steps:
       - uses: actions/checkout@v4
-      - name: Restore OpenSSL 4 runtime cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/openssl-4.0.2
-          key: openssl-4.0.2-linux-x64-v1
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libssl-dev ccache build-essential perl
-      - name: Install OpenSSL 4 runtime for SymphonyCrypto
-        run: bash scripts/install_openssl4.sh
       - name: Restore ccache
         uses: actions/cache@v4
         with:
@@ -474,15 +467,8 @@ jobs:
       UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
     steps:
       - uses: actions/checkout@v4
-      - name: Restore OpenSSL 4 runtime cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/openssl-4.0.2
-          key: openssl-4.0.2-linux-x64-v1
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libssl-dev build-essential perl
-      - name: Install OpenSSL 4 runtime for SymphonyCrypto
-        run: bash scripts/install_openssl4.sh
       - name: Configure (ASan + UBSan)
         run: >-
           cmake -S . -B build-san -DCMAKE_BUILD_TYPE=Debug
@@ -532,15 +518,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Restore OpenSSL 4 runtime cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/openssl-4.0.2
-          key: openssl-4.0.2-linux-x64-v1
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libssl-dev gcovr diff-cover python3-lxml build-essential perl
-      - name: Install OpenSSL 4 runtime for SymphonyCrypto
-        run: bash scripts/install_openssl4.sh
       - name: Configure (--coverage)
         run: >-
           cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug

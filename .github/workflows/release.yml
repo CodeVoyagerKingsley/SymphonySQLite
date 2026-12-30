@@ -27,15 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Restore OpenSSL 4 runtime cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/openssl-4.0.2
-          key: openssl-4.0.2-linux-x64-v1
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libssl-dev build-essential python3
-      - name: Install OpenSSL 4 runtime for SymphonyCrypto
-        run: bash scripts/install_openssl4.sh
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build

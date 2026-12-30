@@ -156,7 +156,7 @@ SymphonySQLite 是一个让 SQLite 拥有企业级加密和超快写入速度的
 - C++20 兼容编译器（MSVC 2022 / GCC 10+ / Clang 10+）
 - OpenSSL 3.x
 - sqlite3mc 2.8.0（SQLite 3.54.1 内核，已包含在 `3rdparty/` 中，无需额外下载；页层支持 `aes256gcm`/AES-256-GCM-SIV 与旧 `chacha20`）
-- SymphonyCrypto 运行时库（仓库内置预编译模块 `3rdparty/SymphonyCrypto/`，仅列级加密需要，运行时动态加载；CMake 自动复制到输出目录；Linux 预编译 `.so` 依赖 OpenSSL 4 运行时 `libcrypto.so.4`/`libssl.so.4`，CI 通过 `scripts/install_openssl4.sh` 自动构建安装）
+- SymphonyCrypto 运行时库（仓库内置预编译模块 `3rdparty/SymphonyCrypto/`，仅列级加密需要，运行时动态加载；CMake 自动复制到输出目录；Linux 预编译 `.so` 静态链接 OpenSSL 4 与 C++ 运行时，仅依赖 glibc `libc.so.6`，无需额外安装 OpenSSL 4 运行时）
 
 ### 方式一：使用 Release 包（推荐）
 
@@ -183,7 +183,7 @@ cmake -S your_project -B build -DCMAKE_PREFIX_PATH=/path/to/SymphonySQLite-2.7.0
 - **shared 包**：消费者的 `INTERFACE_LINK_LIBRARIES` 不暴露 OpenSSL，不需要手动链接 OpenSSL；运行时按下方“运行时依赖”放置动态库。
 - **static 包**：`SymphonySQLiteConfig.cmake` 会 `find_dependency(OpenSSL)`（Unix 同时 `find_dependency(Threads)`），并导出 `SYMPHONYSQLITE_STATIC_DEFINE`；消费者需提供 OpenSSL 开发库，且在 MinGW/GCC 上使用 C++ 链接器（或显式链接 C++ 运行时），因为静态库由 C++ 实现但对外为 C ABI。
 - **Windows CRT**：MSVC shared 发布包使用动态 CRT（`/MD`，需要 VC++ Redistributable）；手工构建默认 Release 仍为 `/MT`。静态包与手工 Release `/MT` 的消费者必须保持一致的 CRT 配置（README 与包内说明为准）。公共头含 UTF-8 中文注释，MSVC CMake 消费者会通过导出 target 自动获得 `/utf-8`；脱离 CMake 手工编译时需显式添加 `/utf-8`。
-- **运行时库**：Windows 包内 `bin/SymphonyCrypto.dll` 与 `SymphonySQLite.dll` 同目录即可被加载；MinGW 包附带 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`；MSVC 包按构建附带 OpenSSL 运行时 DLL（若构建使用动态 OpenSSL）。Linux 包内 `bin/libsymphonycrypto.so` 需要 OpenSSL 4 运行时（`libcrypto.so.4` / `libssl.so.4`，可用 `scripts/install_openssl4.sh` 或系统包提供）；`libSymphonySQLite.so` 需要 OpenSSL 3 运行时（`libcrypto.so.3` / `libssl.so.3`）与系统 C++ 运行时。
+- **运行时库**：Windows 包内 `bin/SymphonyCrypto.dll` 与 `SymphonySQLite.dll` 同目录即可被加载（该预编译 DLL 使用 MSVC `/MT` 静态 CRT 与静态 OpenSSL，仅依赖 Windows 系统 DLL，无 VC++ Redistributable 或 CRT 运行时依赖）；MinGW 包附带 `libstdc++-6.dll` / `libgcc_s_seh-1.dll` / `libwinpthread-1.dll`；MSVC 包按构建附带 OpenSSL 运行时 DLL（若构建使用动态 OpenSSL）。Linux 包内 `bin/libsymphonycrypto.so` 静态链接 OpenSSL 4 与 C++ 运行时，仅依赖 glibc，无需安装 `libcrypto.so.4` / `libssl.so.4`；`libSymphonySQLite.so` 需要 OpenSSL 3 运行时（`libcrypto.so.3` / `libssl.so.3`）与系统 C++ 运行时。
 
 ### 方式二：使用 CMake add_subdirectory
 
@@ -368,7 +368,7 @@ sym_db_create_builtin("mydata.db", &db);
   - 所有经 `sym_free_string()` 释放的库分配字符串在释放前执行 `OPENSSL_cleanse`（覆盖正文与结尾 NUL）再 `free`；`sym_col_decrypt()` 返回明文必须用 `sym_free_string()` 释放，直接 `free()` 不保证清零。
   - `ColCryptoAdapter` 在 `sym_col_decrypt()` 路径复制 DLL 返回明文后，先擦除 DLL 原始缓冲区（含结尾 NUL）再调用 DLL 的 `sym_free_string`；SQLite 侧副本由 `sym_free_string()` 擦除。
   - 迁移引擎对 `MigValue` 文本/Blob、`MigColSpec` 密钥/密码/私钥副本、摘要行缓冲与 `QueryResult` 结果缓存执行作用域结束清零；`SymphonyDB` 关闭时清零密钥、私钥 PEM、`lastError` 与密钥环。
-  - SymphonyCrypto 源码审计与运行时加固（v2.0.3）：明文返回串均为独立 `malloc`（无 arena/pool），`sym_crypto_free_string` 已以 `OPENSSL_cleanse` 擦除正文与结尾 NUL；内置 2.0.3 运行时额外清理解密/加密与文件路径临时明文缓冲、解包密钥缓冲，并在 `sym_crypto_ctx_destroy` 释放前擦除 `symKey`/`wrappedKey`/`lastError`；SQLite 适配层额外擦除 DLL 原始返回缓冲，不保留第二份未清零明文。
+  - SymphonyCrypto 源码审计与运行时加固（v2.0.4）：明文返回串均为独立 `malloc`（无 arena/pool），`sym_crypto_free_string` 已以 `OPENSSL_cleanse` 擦除正文与结尾 NUL；内置 2.0.4 运行时额外清理解密/加密与文件路径临时明文缓冲、解包密钥缓冲，并在 `sym_crypto_ctx_destroy` 释放前擦除 `symKey`/`wrappedKey`/`lastError`；Windows DLL 使用 MSVC `/MT` 静态 CRT 与静态 OpenSSL（仅依赖 Windows 系统 DLL），Linux `.so` 静态链接 C++ 运行时与 OpenSSL 4（仅依赖 glibc），并补齐自定义交叉链接 DSO 的 `__dso_handle`/`__cxa_finalize` 清理以保证 `dlclose` 后退出阶段安全；SQLite 适配层额外擦除 DLL 原始返回缓冲，不保留第二份未清零明文。
   - 边界：仅降低进程堆/栈释放后的残留风险，不保证 swap/core dump/SSD/崩溃转储等物理擦除；`sym_db_query` 回调参数由 SQLite 持有且库不缓存，调用方需自行处理副本；`sym_db_last_error()` 可能包含 SQL 错误文本，应避免在 raw SQL 中拼接敏感字面量。
 
 ### 错误码

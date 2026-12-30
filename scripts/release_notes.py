@@ -61,7 +61,7 @@ def main() -> int:
         "- Shared packages: Linux GCC, Windows MinGW64, Windows MSVC 2022\n"
         "- Static package: Linux GCC (`-static`, requires OpenSSL and Threads at link time)\n"
         "- `SHA256SUMS` covers every uploaded archive\n"
-        "- Runtime notes: see `README.md` / `README.en.md` (SymphonyCrypto runtime and OpenSSL 4 on Linux)\n"
+        "- Runtime notes: see `README.md` / `README.en.md` (bundled SymphonyCrypto runtime is self-contained; OpenSSL 4 is statically linked on Linux)\n"
     )
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)

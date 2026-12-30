@@ -50,7 +50,7 @@ target_link_libraries(app PRIVATE SymphonySQLite::SymphonySQLite)
 - **Windows CRT**：手工构建默认 Debug `/MDd`、Release `/MT`；CI 的 MSVC shared 与 Release MSVC 包覆盖为 `/MD`（动态 CRT，需要 VC++ Redistributable）。静态包消费者应与库使用匹配的 CRT。公共头含 UTF-8 中文注释，导出 target 在 MSVC 上自动传递 `/utf-8`；脱离 CMake 手工编译须显式加 `/utf-8`。
 - **运行时依赖**：
   - Windows：`SymphonyCrypto.dll` 在 `SymphonySQLite.dll` 同目录或 `PATH`；MinGW 包附带 `libstdc++-6.dll`/`libgcc_s_seh-1.dll`/`libwinpthread-1.dll`；MSVC 动态 OpenSSL 包附带 `libcrypto*.dll`/`libssl*.dll`。
-  - Linux：`libSymphonySQLite.so` 依赖 OpenSSL 3 运行时；`libsymphonycrypto.so` 依赖 OpenSSL 4 运行时 `libcrypto.so.4`/`libssl.so.4`（`scripts/install_openssl4.sh` 可构建安装到 `/usr/local/openssl-4.0.2/lib64`）。
+  - Linux：`libSymphonySQLite.so` 依赖 OpenSSL 3 运行时；`libsymphonycrypto.so` 静态链接 OpenSSL 4 与 C++ 运行时，仅依赖 glibc（`libc.so.6`），无需安装 OpenSSL 4 运行时。
 - `scripts/test_cmake_package.py` 创建临时独立工程验证配置、编译、链接、运行，并校验 `sym_version()` 与包版本；CI 的 Linux 常规 job 覆盖 shared + static，MinGW/MSVC 常规 job 覆盖 shared，Release workflow 四个构建 job 全部执行对应 smoke。
 
 本地验收示例（MinGW）：

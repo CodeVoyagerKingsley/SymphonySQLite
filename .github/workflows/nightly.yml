@@ -19,11 +19,6 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Restore OpenSSL 4 runtime cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/openssl-4.0.2
-          key: openssl-4.0.2-linux-x64-v1
       - name: Install Clang 18, OpenSSL and Mull 0.40.0 (LLVM 18.1.3)
         run: |
           sudo apt-get update
@@ -35,8 +30,6 @@ jobs:
           sudo apt-get install -y /tmp/mull.deb /tmp/mull-18.deb
           mull-runner --version
           clang-18 --version
-      - name: Install OpenSSL 4 runtime for SymphonyCrypto
-        run: bash scripts/install_openssl4.sh
       - name: Detect Mull plugin
         run: |
           MULL_PLUGIN=$(find /usr/lib /usr/local/lib -maxdepth 2 -name 'mull-ir-frontend-18*' 2>/dev/null | head -n1)
@@ -110,15 +103,8 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v4
-      - name: Restore OpenSSL 4 runtime cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/openssl-4.0.2
-          key: openssl-4.0.2-linux-x64-v1
       - name: Install Clang, OpenSSL, Ninja and Python
         run: sudo apt-get update && sudo apt-get install -y libssl-dev clang ninja-build build-essential perl python3
-      - name: Install OpenSSL 4 runtime for SymphonyCrypto
-        run: bash scripts/install_openssl4.sh
       - name: Configure fuzz build
         env:
           CC: clang
