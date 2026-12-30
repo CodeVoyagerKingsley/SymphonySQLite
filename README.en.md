@@ -394,6 +394,8 @@ Based on the SQLite risk matrix assessment in `plans/12-SQLITE-RISK-MATRIX.md`:
 
 ### Connection-level defaults (identical on main and Reader connections)
 
+> **Concurrency and WAL tuning guide**: lock/WAL model, checkpoint modes, PRAGMA scopes, multi-process boundaries, L0-L3 upgrade matrix and local benchmark baseline are documented in [`docs/concurrency.md`](docs/concurrency.md). Default release packages already include the recommended configuration; prebuilt Release packages can be used directly without selecting CMake compile options or modifying source code. Compile-time options are for maintainers/CI only.
+
 | PRAGMA | Default | Purpose |
 |--------|---------|---------|
 | `busy_timeout` | `5000` (ms) | Wait on write-lock contention instead of failing immediately with `SQLITE_BUSY` |

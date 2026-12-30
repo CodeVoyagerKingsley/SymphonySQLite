@@ -346,10 +346,11 @@ static bool readEncryptedKeyFromFile(const char *dbPath, unsigned char **outCiph
 
 // ============================================================
 // 连接级 PRAGMA 统一初始化（主连接与 Reader 连接必须一致）
-// 依据 plans/12-SQLITE-RISK-MATRIX.md A-1/A-2/A-3：
+// 依据 plans/12-SQLITE-RISK-MATRIX.md A-1/A-2/A-3 与 plans/23：
 //   - busy_timeout=5000    写锁冲突时等待而非立刻 SQLITE_BUSY
 //   - trusted_schema=OFF   阻止恶意 VIEW/TRIGGER 在 schema 中调用函数/虚拟表
 //   - foreign_keys=ON      外键约束显式开启（SQLite 默认关闭）
+//   - synchronous=FULL     保持默认耐久性（不静默降级为 NORMAL/OFF）
 // ============================================================
 
 static void applyConnectionPragmas(sqlite3 *handle) {
@@ -358,6 +359,7 @@ static void applyConnectionPragmas(sqlite3 *handle) {
     sqlite3_exec(handle, "PRAGMA foreign_keys = ON", nullptr, nullptr, nullptr);
     sqlite3_exec(handle, "PRAGMA busy_timeout = 5000", nullptr, nullptr, nullptr);
     sqlite3_exec(handle, "PRAGMA trusted_schema = OFF", nullptr, nullptr, nullptr);
+    sqlite3_exec(handle, "PRAGMA synchronous = FULL", nullptr, nullptr, nullptr);
 }
 
 // ============================================================
@@ -635,8 +637,14 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_close(SymphonyDB *db) {
         delete db->bufferPool;
         db->bufferPool = nullptr;
     }
-    // 释放 ReaderContext（shared_ptr 自动管理，reset 即可）
-    db->reader.reset();
+    // 释放 ReaderContext（先关闭独立只读连接，避免 sqlite3 句柄/WAL 读锁泄漏）
+    if (db->reader) {
+        if (db->reader->handle) {
+            sqlite3_close_v2(db->reader->handle);
+            db->reader->handle = nullptr;
+        }
+        db->reader.reset();
+    }
     if (db->handle)
         sqlite3_close(db->handle);
     delete db;
