@@ -62,6 +62,19 @@ static void adapter_free(ColCryptoAdapter *a) {
     free(a);
 }
 
+// plans/26：创建阶段作用域守卫；成功移交后 release()，失败自动 adapter_free。
+struct AdapterGuard {
+    ColCryptoAdapter *p;
+    explicit AdapterGuard(ColCryptoAdapter *value) : p(value) {}
+    ~AdapterGuard() {
+        if (p)
+            adapter_free(p);
+    }
+    void release() noexcept {
+        p = nullptr;
+    }
+};
+
 // 最低兼容版本
 #define MIN_SYMPHONY_CRYPTO_VERSION "2.0.0"
 
@@ -189,6 +202,7 @@ int col_crypto_adapter_create_cfg(const char *dll_path, const ColCryptoAdapterCf
         return COLCRYPTO_ERR_ADAPTER_CREATE;
     }
 
+    AdapterGuard guard(a);
     a->handle = handle;
     a->table_name = strdup(cfg->table);
     a->column_name = strdup(cfg->column);
@@ -198,7 +212,6 @@ int col_crypto_adapter_create_cfg(const char *dll_path, const ColCryptoAdapterCf
     do {                                                                                                               \
         a->p_##name = load_sym(handle, "sym_crypto_" #name);                                                           \
         if (!a->p_##name) {                                                                                            \
-            adapter_free(a);                                                                                           \
             return COLCRYPTO_ERR_SYM_MISSING;                                                                          \
         }                                                                                                              \
     } while (0)
@@ -216,7 +229,6 @@ int col_crypto_adapter_create_cfg(const char *dll_path, const ColCryptoAdapterCf
     if (p_version) {
         const char *ver = p_version();
         if (ver && !version_satisfies(ver, MIN_SYMPHONY_CRYPTO_VERSION)) {
-            adapter_free(a);
             return COLCRYPTO_ERR_VERSION_MISMATCH;
         }
     }
@@ -269,16 +281,15 @@ int col_crypto_adapter_create_cfg(const char *dll_path, const ColCryptoAdapterCf
 
     void *(*p_ctx_create)(const void *) = (void *(*)(const void *))a->p_ctx_create;
     if (!p_ctx_create) {
-        adapter_free(a);
         return COLCRYPTO_ERR_SYM_MISSING;
     }
     a->crypto_ctx = p_ctx_create(&sc);
     if (!a->crypto_ctx) {
-        adapter_free(a);
         return COLCRYPTO_ERR_ADAPTER_CREATE;
     }
 
     g_loaded_adapters++;
+    guard.release();
     *out_adapter = a;
     return COLCRYPTO_OK;
 }

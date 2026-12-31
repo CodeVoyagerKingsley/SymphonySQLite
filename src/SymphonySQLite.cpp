@@ -10,6 +10,7 @@
 #include "builtin_keys.h"
 #include "AsyncQueue.h"
 #include "SymphonyInternal.h"
+#include "SymRaii.h"
 #include "BufferPool.h"
 #include "InternalUtils.h"
 #include "builtin_keys_loader.h"
@@ -149,6 +150,46 @@ static bool hasOpenDbPath(const std::string &path) {
     return it != g_openDbPaths.end() && it->second > 0;
 }
 
+// plans/26：SymphonyDB 构造/析构统一在 cpp 定义（此时 AsyncWriteQueue/BufferPool 完整）；
+// 析构顺序：停队列→刷新缓冲池→关闭 Reader→关闭主句柄→清零敏感字段。
+SymphonyDB::SymphonyDB()
+    : handle(nullptr), reader(nullptr), keyMode(-1), encryptMode(SYM_MODE_WHOLE_DB),
+      pageCipher(SYM_PAGE_CIPHER_UNKNOWN) {}
+
+SymphonyDB::~SymphonyDB() {
+    if (!filePath.empty())
+        unregisterOpenDbPath(filePath);
+    if (asyncQueue) {
+        asyncQueue->stop();
+        asyncQueue.reset();
+    }
+    if (bufferPool) {
+        bufferPool->flush();
+        bufferPool.reset();
+    }
+    // 先关闭独立只读连接，保留 plans/23 的 WAL 读锁及时释放语义
+    if (reader) {
+        if (reader->handle) {
+            sqlite3_close_v2(reader->handle);
+            reader->handle = nullptr;
+        }
+        reader.reset();
+    }
+    if (handle) {
+        sqlite3_close(handle);
+        handle = nullptr;
+    }
+    symSecureClearString(lastError);
+    symSecureClearString(aesKeyPlain);
+    symSecureClearString(externalPrivateKeyPEM);
+    symSecureClearString(kek);
+    symSecureClearString(symDek);
+    symSecureClearString(kdfSalt);
+    for (auto &entry : symKeyRing)
+        symSecureClearString(entry.second);
+    symKeyRing.clear();
+}
+
 static const char *BUILTIN_SCHEMA = R"SQL(
     CREATE TABLE IF NOT EXISTS _sym_schema_version (
         version INTEGER PRIMARY KEY,
@@ -185,73 +226,63 @@ static bool generateRandomAESKey(unsigned char *outKey, int keyLen) {
 
 static bool rsaEncrypt(const unsigned char *plain, int plainLen, const char *publicKeyPEM, unsigned char **outCipher,
                        size_t *outLen) {
-    BIO *bio = BIO_new_mem_buf(publicKeyPEM, -1);
+    sym::BioPtr bio(BIO_new_mem_buf(publicKeyPEM, -1));
     if (!bio)
         return false;
 
-    EVP_PKEY *pubKey = PEM_read_bio_PUBKEY(bio, nullptr, nullptr, nullptr);
-    BIO_free(bio);
+    sym::EvpPkeyPtr pubKey(PEM_read_bio_PUBKEY(bio.get(), nullptr, nullptr, nullptr));
     if (!pubKey)
         return false;
 
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(pubKey, nullptr);
-    if (!ctx) {
-        EVP_PKEY_free(pubKey);
+    sym::EvpPkeyCtxPtr ctx(EVP_PKEY_CTX_new(pubKey.get(), nullptr));
+    if (!ctx)
         return false;
-    }
 
     bool ok = false;
-    if (EVP_PKEY_encrypt_init(ctx) > 0 && EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_OAEP_PADDING) > 0 &&
-        EVP_PKEY_CTX_set_rsa_oaep_md(ctx, EVP_sha256()) > 0) {
+    if (EVP_PKEY_encrypt_init(ctx.get()) > 0 && EVP_PKEY_CTX_set_rsa_padding(ctx.get(), RSA_PKCS1_OAEP_PADDING) > 0 &&
+        EVP_PKEY_CTX_set_rsa_oaep_md(ctx.get(), EVP_sha256()) > 0) {
         size_t outLenTemp = 0;
-        if (EVP_PKEY_encrypt(ctx, nullptr, &outLenTemp, plain, plainLen) > 0) {
-            std::unique_ptr<unsigned char, decltype(&free)> buf((unsigned char *)malloc(outLenTemp), &free);
-            if (buf && EVP_PKEY_encrypt(ctx, buf.get(), &outLenTemp, plain, plainLen) > 0) {
+        if (EVP_PKEY_encrypt(ctx.get(), nullptr, &outLenTemp, plain, plainLen) > 0) {
+            sym::MallocPtr<unsigned char> buf(
+                static_cast<unsigned char *>(malloc(outLenTemp))); // RAII-EXEMPT: C ABI output buffer
+            if (buf && EVP_PKEY_encrypt(ctx.get(), buf.get(), &outLenTemp, plain, plainLen) > 0) {
                 *outCipher = buf.release();
                 *outLen = outLenTemp;
                 ok = true;
             }
         }
     }
-
-    EVP_PKEY_CTX_free(ctx);
-    EVP_PKEY_free(pubKey);
     return ok;
 }
 
 static bool rsaDecrypt(const unsigned char *cipher, size_t cipherLen, const char *privateKeyPEM,
                        unsigned char **outPlain, size_t *outLen) {
-    BIO *bio = BIO_new_mem_buf(privateKeyPEM, -1);
+    sym::BioPtr bio(BIO_new_mem_buf(privateKeyPEM, -1));
     if (!bio)
         return false;
 
-    EVP_PKEY *privKey = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
-    BIO_free(bio);
+    sym::EvpPkeyPtr privKey(PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr));
     if (!privKey)
         return false;
 
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(privKey, nullptr);
-    if (!ctx) {
-        EVP_PKEY_free(privKey);
+    sym::EvpPkeyCtxPtr ctx(EVP_PKEY_CTX_new(privKey.get(), nullptr));
+    if (!ctx)
         return false;
-    }
 
     bool ok = false;
-    if (EVP_PKEY_decrypt_init(ctx) > 0 && EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_OAEP_PADDING) > 0 &&
-        EVP_PKEY_CTX_set_rsa_oaep_md(ctx, EVP_sha256()) > 0) {
+    if (EVP_PKEY_decrypt_init(ctx.get()) > 0 && EVP_PKEY_CTX_set_rsa_padding(ctx.get(), RSA_PKCS1_OAEP_PADDING) > 0 &&
+        EVP_PKEY_CTX_set_rsa_oaep_md(ctx.get(), EVP_sha256()) > 0) {
         size_t outLenTemp = 0;
-        if (EVP_PKEY_decrypt(ctx, nullptr, &outLenTemp, cipher, cipherLen) > 0) {
-            std::unique_ptr<unsigned char, decltype(&free)> buf((unsigned char *)malloc(outLenTemp), &free);
-            if (buf && EVP_PKEY_decrypt(ctx, buf.get(), &outLenTemp, cipher, cipherLen) > 0) {
+        if (EVP_PKEY_decrypt(ctx.get(), nullptr, &outLenTemp, cipher, cipherLen) > 0) {
+            sym::MallocPtr<unsigned char> buf(
+                static_cast<unsigned char *>(malloc(outLenTemp))); // RAII-EXEMPT: C ABI output buffer
+            if (buf && EVP_PKEY_decrypt(ctx.get(), buf.get(), &outLenTemp, cipher, cipherLen) > 0) {
                 *outPlain = buf.release();
                 *outLen = outLenTemp;
                 ok = true;
             }
         }
     }
-
-    EVP_PKEY_CTX_free(ctx);
-    EVP_PKEY_free(privKey);
     return ok;
 }
 
@@ -587,12 +618,11 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open(const char *path, const char *ae
     if (!path || !aesKey || keyLen <= 0 || !outDB)
         return SYM_ERR_INTERNAL;
 
-    auto *db = new SymphonyDB();
+    auto db = std::make_unique<SymphonyDB>();
     db->filePath = path;
 
-    SymphonyError openErr = openKeyedHandleForDb(db, aesKey, keyLen);
+    SymphonyError openErr = openKeyedHandleForDb(db.get(), aesKey, keyLen);
     if (openErr != SYM_OK) {
-        delete db;
         return openErr;
     }
 
@@ -601,17 +631,13 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open(const char *path, const char *ae
         SQLITE_OK) {
         db->lastError = errMsg ? errMsg : "Key verification failed";
         sqlite3_free(errMsg);
-        sqlite3_close(db->handle);
-        delete db;
         return SYM_ERR_KEY;
     }
     sqlite3_exec(db->handle, "DROP TABLE IF EXISTS _sym_verify", nullptr, nullptr, nullptr);
 
     // 自动应用 Schema
-    SymphonyError schemaErr = applySchema(db);
+    SymphonyError schemaErr = applySchema(db.get());
     if (schemaErr != SYM_OK) {
-        sqlite3_close(db->handle);
-        delete db;
         return schemaErr;
     }
 
@@ -619,35 +645,16 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open(const char *path, const char *ae
     db->keyMode = 0;
     db->aesKeyPlain.assign(aesKey, keyLen);
     registerOpenDbPath(db->filePath);
-    *outDB = db;
+    *outDB = db.release();
     return SYM_OK;
 }
 
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_close(SymphonyDB *db) {
     if (!db)
         return SYM_ERR_INTERNAL;
-    unregisterOpenDbPath(db->filePath);
-    if (db->asyncQueue) {
-        db->asyncQueue->stop();
-        delete db->asyncQueue;
-        db->asyncQueue = nullptr;
-    }
-    if (db->bufferPool) {
-        db->bufferPool->flush();
-        delete db->bufferPool;
-        db->bufferPool = nullptr;
-    }
-    // 释放 ReaderContext（先关闭独立只读连接，避免 sqlite3 句柄/WAL 读锁泄漏）
-    if (db->reader) {
-        if (db->reader->handle) {
-            sqlite3_close_v2(db->reader->handle);
-            db->reader->handle = nullptr;
-        }
-        db->reader.reset();
-    }
-    if (db->handle)
-        sqlite3_close(db->handle);
-    delete db;
+    // plans/26：析构统一停止队列/刷新缓冲池/关闭 Reader 与主句柄/清理敏感字段
+    std::unique_ptr<SymphonyDB> owner(db);
+    (void)owner;
     return SYM_OK;
 }
 
@@ -664,49 +671,39 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_rsa_generate_keypair(const char *storage
             return SYM_ERR_INTERNAL;
     }
 
-    EVP_PKEY *pkey = EVP_PKEY_new();
-    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
-    if (!ctx || !pkey) {
-        if (ctx)
-            EVP_PKEY_CTX_free(ctx);
-        if (pkey)
-            EVP_PKEY_free(pkey);
+    sym::EvpPkeyCtxPtr ctx(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
+    if (!ctx)
         return SYM_ERR_ENCRYPT;
-    }
 
-    if (EVP_PKEY_keygen_init(ctx) <= 0 || EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, 4096) <= 0 ||
-        EVP_PKEY_keygen(ctx, &pkey) <= 0) {
-        EVP_PKEY_CTX_free(ctx);
-        EVP_PKEY_free(pkey);
+    EVP_PKEY *rawPkey = nullptr;
+    if (EVP_PKEY_keygen_init(ctx.get()) <= 0 || EVP_PKEY_CTX_set_rsa_keygen_bits(ctx.get(), 4096) <= 0 ||
+        EVP_PKEY_keygen(ctx.get(), &rawPkey) <= 0 || !rawPkey) {
+        if (rawPkey)
+            EVP_PKEY_free(rawPkey);
         return SYM_ERR_ENCRYPT;
     }
-    EVP_PKEY_CTX_free(ctx);
+    sym::EvpPkeyPtr pkey(rawPkey);
 
     std::string privPath = std::string(storageDir) + "/private.pem";
-    BIO *bio = BIO_new_file(privPath.c_str(), "w");
-    if (!bio) {
-        EVP_PKEY_free(pkey);
-        return SYM_ERR_ENCRYPT;
+    {
+        sym::BioPtr bio(BIO_new_file(privPath.c_str(), "w"));
+        if (!bio)
+            return SYM_ERR_ENCRYPT;
+        if (password && password[0] != '\0') {
+            PEM_write_bio_PrivateKey(bio.get(), pkey.get(), EVP_aes_256_cbc(), (unsigned char *)password,
+                                     (int)strlen(password), nullptr, nullptr);
+        } else {
+            PEM_write_bio_PrivateKey(bio.get(), pkey.get(), nullptr, nullptr, 0, nullptr, nullptr);
+        }
     }
-
-    if (password && password[0] != '\0') {
-        PEM_write_bio_PrivateKey(bio, pkey, EVP_aes_256_cbc(), (unsigned char *)password, (int)strlen(password),
-                                 nullptr, nullptr);
-    } else {
-        PEM_write_bio_PrivateKey(bio, pkey, nullptr, nullptr, 0, nullptr, nullptr);
-    }
-    BIO_free(bio);
 
     std::string pubPath = std::string(storageDir) + "/public.pem";
-    bio = BIO_new_file(pubPath.c_str(), "w");
-    if (!bio) {
-        EVP_PKEY_free(pkey);
-        return SYM_ERR_ENCRYPT;
+    {
+        sym::BioPtr bio(BIO_new_file(pubPath.c_str(), "w"));
+        if (!bio)
+            return SYM_ERR_ENCRYPT;
+        PEM_write_bio_PUBKEY(bio.get(), pkey.get());
     }
-    PEM_write_bio_PUBKEY(bio, pkey);
-    BIO_free(bio);
-
-    EVP_PKEY_free(pkey);
     return SYM_OK;
 }
 
@@ -767,14 +764,13 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_encrypted(const char *path, co
         return SYM_ERR_ENCRYPT;
     }
 
-    auto *db = new SymphonyDB();
+    auto db = std::make_unique<SymphonyDB>();
     db->filePath = path;
 
-    SymphonyError openErr = openKeyedHandleForDb(db, (const char *)aesKey, AES_KEY_SIZE);
+    SymphonyError openErr = openKeyedHandleForDb(db.get(), (const char *)aesKey, AES_KEY_SIZE);
     if (openErr != SYM_OK) {
         free(encryptedKey);
         OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
-        delete db;
         return openErr;
     }
 
@@ -784,26 +780,20 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_encrypted(const char *path, co
         db->lastError = errMsg ? errMsg : "Key verification failed";
         sqlite3_free(errMsg);
         free(encryptedKey);
-        sqlite3_close(db->handle);
-        delete db;
         return SYM_ERR_KEY;
     }
     sqlite3_exec(db->handle, "DROP TABLE IF EXISTS _sym_verify", nullptr, nullptr, nullptr);
 
     // 自动应用 Schema
-    SymphonyError schemaErr = applySchema(db);
+    SymphonyError schemaErr = applySchema(db.get());
     if (schemaErr != SYM_OK) {
         free(encryptedKey);
-        sqlite3_close(db->handle);
-        delete db;
         return schemaErr;
     }
 
     if (!writeEncryptedKeyToFile(path, encryptedKey, encryptedLen)) {
         free(encryptedKey);
         OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
-        sqlite3_close(db->handle);
-        delete db;
         return SYM_ERR_KEY;
     }
     free(encryptedKey);
@@ -814,7 +804,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_encrypted(const char *path, co
     db->keyMode = 1;
     db->storageDir = storageDir;
     registerOpenDbPath(db->filePath);
-    *outDB = db;
+    *outDB = db.release();
     return SYM_OK;
 }
 
@@ -833,14 +823,13 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_with_pem(const char *path, con
         return SYM_ERR_ENCRYPT;
     }
 
-    auto *db = new SymphonyDB();
+    auto db = std::make_unique<SymphonyDB>();
     db->filePath = path;
 
-    SymphonyError openErr = openKeyedHandleForDb(db, (const char *)aesKey, AES_KEY_SIZE);
+    SymphonyError openErr = openKeyedHandleForDb(db.get(), (const char *)aesKey, AES_KEY_SIZE);
     if (openErr != SYM_OK) {
         free(encryptedKey);
         OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
-        delete db;
         return openErr;
     }
 
@@ -850,25 +839,19 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_with_pem(const char *path, con
         db->lastError = errMsg ? errMsg : "Key verification failed";
         sqlite3_free(errMsg);
         free(encryptedKey);
-        sqlite3_close(db->handle);
-        delete db;
         return SYM_ERR_KEY;
     }
     sqlite3_exec(db->handle, "DROP TABLE IF EXISTS _sym_verify", nullptr, nullptr, nullptr);
 
-    SymphonyError schemaErr = applySchema(db);
+    SymphonyError schemaErr = applySchema(db.get());
     if (schemaErr != SYM_OK) {
         free(encryptedKey);
-        sqlite3_close(db->handle);
-        delete db;
         return schemaErr;
     }
 
     if (!writeEncryptedKeyToFile(path, encryptedKey, encryptedLen)) {
         free(encryptedKey);
         OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
-        sqlite3_close(db->handle);
-        delete db;
         return SYM_ERR_KEY;
     }
     free(encryptedKey);
@@ -878,7 +861,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_with_pem(const char *path, con
     db->keyMode = 3;
     db->externalPrivateKeyPEM = privateKeyPEM;
     registerOpenDbPath(db->filePath);
-    *outDB = db;
+    *outDB = db.release();
     return SYM_OK;
 }
 
@@ -921,17 +904,16 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_encrypted(const char *path, cons
         return SYM_ERR_KEY;
     }
 
-    auto *db = new SymphonyDB();
+    auto db = std::make_unique<SymphonyDB>();
     db->filePath = path;
 
-    SymphonyError openErr = openKeyedHandleForDb(db, (const char *)aesKey, (int)aesKeyLen);
+    SymphonyError openErr = openKeyedHandleForDb(db.get(), (const char *)aesKey, (int)aesKeyLen);
 
     // 擦除堆上的密钥明文
     OPENSSL_cleanse(aesKey, aesKeyLen);
     free(aesKey);
 
     if (openErr != SYM_OK) {
-        delete db;
         return openErr;
     }
 
@@ -940,19 +922,15 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_encrypted(const char *path, cons
         SQLITE_OK) {
         db->lastError = errMsg ? errMsg : "Key verification failed";
         sqlite3_free(errMsg);
-        sqlite3_close(db->handle);
-        delete db;
         return SYM_ERR_KEY;
     }
     sqlite3_exec(db->handle, "DROP TABLE IF EXISTS _sym_verify", nullptr, nullptr, nullptr);
 
     // 自动应用 Schema
-    SymphonyError schemaErr = applySchema(db);
+    SymphonyError schemaErr = applySchema(db.get());
     fprintf(stderr, "[DEBUG] sym_db_open_encrypted: applySchema returned %d\n", schemaErr);
     fflush(stderr);
     if (schemaErr != SYM_OK) {
-        sqlite3_close(db->handle);
-        delete db;
         return schemaErr;
     }
 
@@ -960,7 +938,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_encrypted(const char *path, cons
     db->keyMode = 1;
     db->storageDir = storageDir;
     registerOpenDbPath(db->filePath);
-    *outDB = db;
+    *outDB = db.release();
     fprintf(stderr, "[DEBUG] sym_db_open_encrypted: SUCCESS\n");
     fflush(stderr);
     return SYM_OK;
@@ -990,14 +968,13 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_with_pem(const char *path, const
         return SYM_ERR_KEY;
     }
 
-    auto *db = new SymphonyDB();
+    auto db = std::make_unique<SymphonyDB>();
     db->filePath = path;
 
-    SymphonyError openErr = openKeyedHandleForDb(db, (const char *)aesKey, (int)aesKeyLen);
+    SymphonyError openErr = openKeyedHandleForDb(db.get(), (const char *)aesKey, (int)aesKeyLen);
     OPENSSL_cleanse(aesKey, aesKeyLen);
     free(aesKey);
     if (openErr != SYM_OK) {
-        delete db;
         return openErr;
     }
 
@@ -1006,16 +983,12 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_with_pem(const char *path, const
         SQLITE_OK) {
         db->lastError = errMsg ? errMsg : "Key verification failed";
         sqlite3_free(errMsg);
-        sqlite3_close(db->handle);
-        delete db;
         return SYM_ERR_KEY;
     }
     sqlite3_exec(db->handle, "DROP TABLE IF EXISTS _sym_verify", nullptr, nullptr, nullptr);
 
-    SymphonyError schemaErr = applySchema(db);
+    SymphonyError schemaErr = applySchema(db.get());
     if (schemaErr != SYM_OK) {
-        sqlite3_close(db->handle);
-        delete db;
         return schemaErr;
     }
 
@@ -1024,7 +997,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_with_pem(const char *path, const
     db->keyMode = 3;
     db->externalPrivateKeyPEM = privateKeyPEM;
     registerOpenDbPath(db->filePath);
-    *outDB = db;
+    *outDB = db.release();
     return SYM_OK;
 }
 
@@ -1050,14 +1023,13 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_builtin(const char *path, Symp
         return SYM_ERR_ENCRYPT;
     }
 
-    auto *db = new SymphonyDB();
+    auto db = std::make_unique<SymphonyDB>();
     db->filePath = path;
 
-    SymphonyError openErr = openKeyedHandleForDb(db, (const char *)aesKey, AES_KEY_SIZE);
+    SymphonyError openErr = openKeyedHandleForDb(db.get(), (const char *)aesKey, AES_KEY_SIZE);
     if (openErr != SYM_OK) {
         free(encryptedKey);
         OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
-        delete db;
         return openErr;
     }
 
@@ -1067,26 +1039,20 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_builtin(const char *path, Symp
         db->lastError = errMsg ? errMsg : "Key verification failed";
         sqlite3_free(errMsg);
         free(encryptedKey);
-        sqlite3_close(db->handle);
-        delete db;
         return SYM_ERR_KEY;
     }
     sqlite3_exec(db->handle, "DROP TABLE IF EXISTS _sym_verify", nullptr, nullptr, nullptr);
 
     // 自动应用 Schema
-    SymphonyError schemaErr = applySchema(db);
+    SymphonyError schemaErr = applySchema(db.get());
     if (schemaErr != SYM_OK) {
         free(encryptedKey);
-        sqlite3_close(db->handle);
-        delete db;
         return schemaErr;
     }
 
     if (!writeEncryptedKeyToFile(path, encryptedKey, encryptedLen)) {
         free(encryptedKey);
         OPENSSL_cleanse(aesKey, AES_KEY_SIZE);
-        sqlite3_close(db->handle);
-        delete db;
         return SYM_ERR_KEY;
     }
     free(encryptedKey);
@@ -1096,7 +1062,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_builtin(const char *path, Symp
 
     db->keyMode = 2;
     registerOpenDbPath(db->filePath);
-    *outDB = db;
+    *outDB = db.release();
     return SYM_OK;
 }
 
@@ -1131,17 +1097,16 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin(const char *path, Sympho
         return SYM_ERR_KEY;
     }
 
-    auto *db = new SymphonyDB();
+    auto db = std::make_unique<SymphonyDB>();
     db->filePath = path;
 
-    SymphonyError openErr = openKeyedHandleForDb(db, (const char *)aesKey, (int)aesKeyLen);
+    SymphonyError openErr = openKeyedHandleForDb(db.get(), (const char *)aesKey, (int)aesKeyLen);
 
     // 擦除堆上的密钥明文
     OPENSSL_cleanse(aesKey, aesKeyLen);
     free(aesKey);
 
     if (openErr != SYM_OK) {
-        delete db;
         return openErr;
     }
 
@@ -1150,24 +1115,20 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin(const char *path, Sympho
         SQLITE_OK) {
         db->lastError = errMsg ? errMsg : "Key verification failed";
         sqlite3_free(errMsg);
-        sqlite3_close(db->handle);
-        delete db;
         return SYM_ERR_KEY;
     }
     sqlite3_exec(db->handle, "DROP TABLE IF EXISTS _sym_verify", nullptr, nullptr, nullptr);
 
     // 自动应用 Schema
-    SymphonyError schemaErr = applySchema(db);
+    SymphonyError schemaErr = applySchema(db.get());
     if (schemaErr != SYM_OK) {
-        sqlite3_close(db->handle);
-        delete db;
         return schemaErr;
     }
 
     sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
     db->keyMode = 2;
     registerOpenDbPath(db->filePath);
-    *outDB = db;
+    *outDB = db.release();
     return SYM_OK;
 }
 
@@ -1199,17 +1160,16 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin_with_key(const char *pat
         return SYM_ERR_KEY;
     }
 
-    auto *db = new SymphonyDB();
+    auto db = std::make_unique<SymphonyDB>();
     db->filePath = path;
 
-    SymphonyError openErr = openKeyedHandleForDb(db, (const char *)aesKey, (int)aesKeyLen);
+    SymphonyError openErr = openKeyedHandleForDb(db.get(), (const char *)aesKey, (int)aesKeyLen);
 
     // 擦除堆上的密钥明文
     OPENSSL_cleanse(aesKey, aesKeyLen);
     free(aesKey);
 
     if (openErr != SYM_OK) {
-        delete db;
         return openErr;
     }
 
@@ -1218,24 +1178,20 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_open_builtin_with_key(const char *pat
         SQLITE_OK) {
         db->lastError = errMsg ? errMsg : "Key verification failed";
         sqlite3_free(errMsg);
-        sqlite3_close(db->handle);
-        delete db;
         return SYM_ERR_KEY;
     }
     sqlite3_exec(db->handle, "DROP TABLE IF EXISTS _sym_verify", nullptr, nullptr, nullptr);
 
     // 自动应用 Schema
-    SymphonyError schemaErr = applySchema(db);
+    SymphonyError schemaErr = applySchema(db.get());
     if (schemaErr != SYM_OK) {
-        sqlite3_close(db->handle);
-        delete db;
         return schemaErr;
     }
 
     sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
     db->keyMode = 2;
     registerOpenDbPath(db->filePath);
-    *outDB = db;
+    *outDB = db.release();
     return SYM_OK;
 }
 
@@ -1267,24 +1223,22 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec(SymphonyDB *db, const char *sql)
     if (!db->handle)
         return SYM_ERR_INTERNAL;
 
-    sqlite3_stmt *stmt = nullptr;
+    sqlite3_stmt *rawStmt = nullptr;
     const char *tail = nullptr;
-    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &stmt, &tail);
+    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &rawStmt, &tail);
+    sym::SqliteStmtPtr stmt(rawStmt);
     if (rc != SQLITE_OK) {
         setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(db->handle));
         return SYM_ERR_SQL;
     }
     if (hasTrailingSql(tail)) {
-        if (stmt)
-            sqlite3_finalize(stmt);
         setSymLastError(db, SYM_ERR_SQL, "Stacked queries are not allowed");
         return SYM_ERR_SQL;
     }
     if (!stmt)
         return SYM_OK; // 空语句或纯注释
 
-    rc = sqlite3_step(stmt);
-    sqlite3_finalize(stmt);
+    rc = sqlite3_step(stmt.get());
 
     if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
         setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(db->handle));
@@ -1298,16 +1252,15 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_params(SymphonyDB *db, const cha
     if (!db || !db->handle || !sql)
         return SYM_ERR_INTERNAL;
 
-    sqlite3_stmt *stmt = nullptr;
+    sqlite3_stmt *rawStmt = nullptr;
     const char *tail = nullptr;
-    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &stmt, &tail);
+    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &rawStmt, &tail);
+    sym::SqliteStmtPtr stmt(rawStmt);
     if (rc != SQLITE_OK) {
         setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(db->handle));
         return SYM_ERR_SQL;
     }
     if (hasTrailingSql(tail)) {
-        if (stmt)
-            sqlite3_finalize(stmt);
         setSymLastError(db, SYM_ERR_SQL, "Stacked queries are not allowed");
         return SYM_ERR_SQL;
     }
@@ -1315,11 +1268,10 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_params(SymphonyDB *db, const cha
         return SYM_OK;
 
     for (int i = 0; i < paramCount; i++) {
-        sqlite3_bind_text(stmt, i + 1, params[i] ? params[i] : "", -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt.get(), i + 1, params[i] ? params[i] : "", -1, SQLITE_TRANSIENT);
     }
 
-    rc = sqlite3_step(stmt);
-    sqlite3_finalize(stmt);
+    rc = sqlite3_step(stmt.get());
 
     if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
         setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(db->handle));
@@ -1340,16 +1292,15 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_typed_params(SymphonyDB *db, con
     if (!params && paramCount > 0)
         return SYM_ERR_INTERNAL;
 
-    sqlite3_stmt *stmt = nullptr;
+    sqlite3_stmt *rawStmt = nullptr;
     const char *tail = nullptr;
-    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &stmt, &tail);
+    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &rawStmt, &tail);
+    sym::SqliteStmtPtr stmt(rawStmt);
     if (rc != SQLITE_OK) {
         setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(db->handle));
         return SYM_ERR_SQL;
     }
     if (hasTrailingSql(tail)) {
-        if (stmt)
-            sqlite3_finalize(stmt);
         setSymLastError(db, SYM_ERR_SQL, "Stacked queries are not allowed");
         return SYM_ERR_SQL;
     }
@@ -1359,28 +1310,28 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_exec_typed_params(SymphonyDB *db, con
     for (int i = 0; i < paramCount; i++) {
         switch (params[i].type) {
         case SYM_PARAM_TEXT:
-            sqlite3_bind_text(stmt, i + 1, params[i].data ? (const char *)params[i].data : "", -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt.get(), i + 1, params[i].data ? (const char *)params[i].data : "", -1,
+                              SQLITE_TRANSIENT);
             break;
         case SYM_PARAM_INT64:
-            sqlite3_bind_int64(stmt, i + 1, params[i].data ? *(const int64_t *)params[i].data : 0);
+            sqlite3_bind_int64(stmt.get(), i + 1, params[i].data ? *(const int64_t *)params[i].data : 0);
             break;
         case SYM_PARAM_DOUBLE:
-            sqlite3_bind_double(stmt, i + 1, params[i].data ? *(const double *)params[i].data : 0.0);
+            sqlite3_bind_double(stmt.get(), i + 1, params[i].data ? *(const double *)params[i].data : 0.0);
             break;
         case SYM_PARAM_BLOB:
-            sqlite3_bind_blob(stmt, i + 1, params[i].data, params[i].len, SQLITE_TRANSIENT);
+            sqlite3_bind_blob(stmt.get(), i + 1, params[i].data, params[i].len, SQLITE_TRANSIENT);
             break;
         case SYM_PARAM_NULL:
-            sqlite3_bind_null(stmt, i + 1);
+            sqlite3_bind_null(stmt.get(), i + 1);
             break;
         default:
-            sqlite3_bind_text(stmt, i + 1, "", -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt.get(), i + 1, "", -1, SQLITE_TRANSIENT);
             break;
         }
     }
 
-    rc = sqlite3_step(stmt);
-    sqlite3_finalize(stmt);
+    rc = sqlite3_step(stmt.get());
 
     if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
         setSymLastError(db, SYM_ERR_SQL, sqlite3_errmsg(db->handle));
@@ -1412,14 +1363,14 @@ SYMPHONYSQLITE_EXPORT int sym_db_get_schema_version(SymphonyDB *db) {
     if (!db || !db->handle)
         return -1;
 
-    sqlite3_stmt *stmt = nullptr;
+    sqlite3_stmt *rawStmt = nullptr;
     int version = -1;
-    if (sqlite3_prepare_v2(db->handle, "SELECT MAX(version) FROM _sym_schema_version", -1, &stmt, nullptr) ==
+    if (sqlite3_prepare_v2(db->handle, "SELECT MAX(version) FROM _sym_schema_version", -1, &rawStmt, nullptr) ==
         SQLITE_OK) {
-        if (sqlite3_step(stmt) == SQLITE_ROW) {
-            version = sqlite3_column_int(stmt, 0);
+        sym::SqliteStmtPtr stmt(rawStmt);
+        if (stmt && sqlite3_step(stmt.get()) == SQLITE_ROW) {
+            version = sqlite3_column_int(stmt.get(), 0);
         }
-        sqlite3_finalize(stmt);
     }
     return version;
 }
@@ -1440,19 +1391,16 @@ static SymphonyError executeQuery(sqlite3 *handle, const char *sql, SymRowCallba
     int totalRows = -1;
     // 仅在 needTotal 为 true 时执行 COUNT(*) 包裹查询，避免大结果集双查询成本（D-008）
     if (needTotal) {
-        char *countSql = nullptr;
         if (strstr(sql, "SELECT") == sql || strstr(sql, "select") == sql) {
-            countSql = (char *)malloc(strlen(sql) + 64);
-            snprintf(countSql, strlen(sql) + 64, "SELECT COUNT(*) FROM (%s)", sql);
-            sqlite3_stmt *countStmt = nullptr;
-            if (sqlite3_prepare_v2(handle, countSql, -1, &countStmt, nullptr) == SQLITE_OK) {
-                if (sqlite3_step(countStmt) == SQLITE_ROW) {
-                    totalRows = sqlite3_column_int(countStmt, 0);
+            std::string countSql = std::string("SELECT COUNT(*) FROM (") + sql + ")";
+            SymSecureStringGuard countGuard(countSql);
+            sqlite3_stmt *rawCountStmt = nullptr;
+            if (sqlite3_prepare_v2(handle, countSql.c_str(), -1, &rawCountStmt, nullptr) == SQLITE_OK) {
+                sym::SqliteStmtPtr countStmt(rawCountStmt);
+                if (countStmt && sqlite3_step(countStmt.get()) == SQLITE_ROW) {
+                    totalRows = sqlite3_column_int(countStmt.get(), 0);
                 }
-                sqlite3_finalize(countStmt);
             }
-            OPENSSL_cleanse(countSql, strlen(countSql) + 1);
-            free(countSql);
         }
     }
 
@@ -1463,8 +1411,8 @@ static SymphonyError executeQuery(sqlite3 *handle, const char *sql, SymRowCallba
         outProgress->errorCode = 0;
     }
 
-    sqlite3_stmt *stmt = nullptr;
-    int rc = sqlite3_prepare_v2(handle, sql, -1, &stmt, nullptr);
+    sqlite3_stmt *rawStmt = nullptr;
+    int rc = sqlite3_prepare_v2(handle, sql, -1, &rawStmt, nullptr);
     if (rc != SQLITE_OK) {
         if (outProgress) {
             outProgress->finished = -1;
@@ -1472,28 +1420,36 @@ static SymphonyError executeQuery(sqlite3 *handle, const char *sql, SymRowCallba
         }
         return SYM_ERR_SQL;
     }
+    sym::SqliteStmtPtr stmt(rawStmt);
+    sqlite3_stmt *stmtHandle = stmt.get();
 
-    int colCount = sqlite3_column_count(stmt);
+    int colCount = sqlite3_column_count(stmtHandle);
     int currentRow = 0;
 
     QueryResult *result = nullptr;
+    std::unique_ptr<QueryResult> allocatedResult;
     if (outHandle) {
         // 支持预分配的 QueryResult：若 *outHandle 已非空则复用，否则新建
-        result = (*outHandle) ? static_cast<QueryResult *>(*outHandle) : new QueryResult();
+        if (*outHandle) {
+            result = static_cast<QueryResult *>(*outHandle);
+        } else {
+            allocatedResult = std::make_unique<QueryResult>();
+            result = allocatedResult.get();
+        }
         result->clear();
         result->colCount = colCount;
         for (int i = 0; i < colCount; i++) {
-            result->colNames.push_back(sqlite3_column_name(stmt, i) ? sqlite3_column_name(stmt, i) : "");
+            result->colNames.push_back(sqlite3_column_name(stmtHandle, i) ? sqlite3_column_name(stmtHandle, i) : "");
         }
     }
 
-    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    while ((rc = sqlite3_step(stmtHandle)) == SQLITE_ROW) {
         currentRow++;
 
         if (result) {
             std::vector<std::string> row;
             for (int i = 0; i < colCount; i++) {
-                const char *text = (const char *)sqlite3_column_text(stmt, i);
+                const char *text = (const char *)sqlite3_column_text(stmtHandle, i);
                 row.push_back(text ? text : "");
             }
             result->data.push_back(std::move(row));
@@ -1503,8 +1459,8 @@ static SymphonyError executeQuery(sqlite3 *handle, const char *sql, SymRowCallba
             std::vector<const char *> values(colCount);
             std::vector<const char *> names(colCount);
             for (int i = 0; i < colCount; i++) {
-                values[i] = (const char *)sqlite3_column_text(stmt, i);
-                names[i] = sqlite3_column_name(stmt, i);
+                values[i] = (const char *)sqlite3_column_text(stmtHandle, i);
+                names[i] = sqlite3_column_name(stmtHandle, i);
             }
             if (rowCallback(rowUserData, colCount, values.data(), names.data()) != 0) {
                 break;
@@ -1520,8 +1476,6 @@ static SymphonyError executeQuery(sqlite3 *handle, const char *sql, SymRowCallba
         }
     }
 
-    sqlite3_finalize(stmt);
-
     if (outProgress) {
         outProgress->currentRow = currentRow;
         outProgress->finished = (rc == SQLITE_DONE) ? 1 : -1;
@@ -1534,7 +1488,7 @@ static SymphonyError executeQuery(sqlite3 *handle, const char *sql, SymRowCallba
 
     if (outHandle && result) {
         result->rowCount = currentRow;
-        *outHandle = result;
+        *outHandle = allocatedResult ? allocatedResult.release() : result;
     }
 
     return SYM_OK;
@@ -1562,18 +1516,20 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_query_params(SymphonyDB *db, const ch
     if (progressInterval <= 0)
         progressInterval = 100;
 
-    sqlite3_stmt *stmt = nullptr;
-    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &stmt, nullptr);
+    sqlite3_stmt *rawStmt = nullptr;
+    int rc = sqlite3_prepare_v2(db->handle, sql, -1, &rawStmt, nullptr);
     if (rc != SQLITE_OK) {
         db->lastError = sqlite3_errmsg(db->handle);
         return SYM_ERR_SQL;
     }
+    sym::SqliteStmtPtr stmt(rawStmt);
+    sqlite3_stmt *stmtHandle = stmt.get();
 
     for (int i = 0; i < paramCount; i++) {
-        sqlite3_bind_text(stmt, i + 1, params[i] ? params[i] : "", -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmtHandle, i + 1, params[i] ? params[i] : "", -1, SQLITE_TRANSIENT);
     }
 
-    int colCount = sqlite3_column_count(stmt);
+    int colCount = sqlite3_column_count(stmtHandle);
     int currentRow = 0;
 
     // 先查总数
@@ -1584,15 +1540,15 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_query_params(SymphonyDB *db, const ch
         progCallback(0, totalRows, progUserData);
     }
 
-    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    while ((rc = sqlite3_step(stmtHandle)) == SQLITE_ROW) {
         currentRow++;
 
         if (rowCallback) {
             std::vector<const char *> values(colCount);
             std::vector<const char *> names(colCount);
             for (int i = 0; i < colCount; i++) {
-                values[i] = (const char *)sqlite3_column_text(stmt, i);
-                names[i] = sqlite3_column_name(stmt, i);
+                values[i] = (const char *)sqlite3_column_text(stmtHandle, i);
+                names[i] = sqlite3_column_name(stmtHandle, i);
             }
             if (rowCallback(rowUserData, colCount, values.data(), names.data()) != 0) {
                 break;
@@ -1603,8 +1559,6 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_query_params(SymphonyDB *db, const ch
             progCallback(currentRow, totalRows, progUserData);
         }
     }
-
-    sqlite3_finalize(stmt);
 
     if (progCallback) {
         progCallback(currentRow, totalRows, progUserData);
@@ -1630,8 +1584,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query(SymphonyDB *db, const char *
     if (!db->reader || !db->reader->handle)
         return SYM_ERR_INTERNAL;
 
-    char *sqlCopy = (char *)malloc(strlen(sql) + 1);
-    strcpy(sqlCopy, sql);
+    auto sqlCopy = std::make_unique<std::string>(sql);
 
     // 原子初始化进度
     db->reader->progressCurrentRow.store(0);
@@ -1642,27 +1595,25 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query(SymphonyDB *db, const char *
     // 捕获 weak_ptr，线程内 lock() 获取 shared_ptr 保证生命周期
     auto readerWeak = std::weak_ptr<ReaderContext>(db->reader);
 
-    std::thread t([readerWeak, sqlCopy, rowCallback, rowUserData, progCallback, progUserData, progressInterval]() {
+    std::thread t([readerWeak, sqlCopy = std::move(sqlCopy), rowCallback, rowUserData, progCallback, progUserData,
+                   progressInterval]() mutable {
+        // SQL 副本由 unique_ptr 持有，作用域结束自动释放并安全清零
+        SymSecureStringGuard sqlGuard(*sqlCopy);
         // 立即 lock 获取 shared_ptr，保证 ReaderContext 活到线程结束
         auto reader = readerWeak.lock();
         if (!reader || !reader->handle) {
-            OPENSSL_cleanse(sqlCopy, strlen(sqlCopy) + 1);
-            free(sqlCopy);
             return;
         }
 
         SymQueryProgress prog;
-        executeQuery(reader->handle, sqlCopy, rowCallback, rowUserData, progCallback, progUserData, progressInterval,
-                     false, nullptr, &prog);
+        executeQuery(reader->handle, sqlCopy->c_str(), rowCallback, rowUserData, progCallback, progUserData,
+                     progressInterval, false, nullptr, &prog);
 
         // 原子写入进度
         reader->progressCurrentRow.store(prog.currentRow);
         reader->progressTotalRows.store(prog.totalRows);
         reader->progressFinished.store(prog.finished);
         reader->progressErrorCode.store(prog.errorCode);
-
-        OPENSSL_cleanse(sqlCopy, strlen(sqlCopy) + 1);
-        free(sqlCopy);
     });
     t.detach(); // 线程持有 shared_ptr(reader)，ReaderContext 活到线程结束
 
@@ -1680,8 +1631,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query_batch(SymphonyDB *db, const 
     if (!db->reader || !db->reader->handle)
         return SYM_ERR_INTERNAL;
 
-    char *sqlCopy = (char *)malloc(strlen(sql) + 1);
-    strcpy(sqlCopy, sql);
+    auto sqlCopy = std::make_unique<std::string>(sql);
 
     // 原子初始化进度
     db->reader->progressCurrentRow.store(0);
@@ -1690,40 +1640,39 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_query_batch(SymphonyDB *db, const 
     db->reader->progressErrorCode.store(0);
     db->reader->resultHandle = nullptr;
 
-    // 预分配 QueryResult，立即返回句柄
-    auto *result = new QueryResult();
+    // 预分配 QueryResult（RAII 持有；成功/线程写入后再移交句柄）
+    auto result = std::make_unique<QueryResult>();
     result->colCount = 0;
     result->rowCount = 0;
-    *outHandle = result;
+    QueryResult *resultRaw = result.get();
 
     // 捕获 weak_ptr，线程内 lock() 获取 shared_ptr 保证生命周期
     auto readerWeak = std::weak_ptr<ReaderContext>(db->reader);
 
-    std::thread t([readerWeak, sqlCopy, result]() mutable {
+    std::thread t([readerWeak, sqlCopy = std::move(sqlCopy), resultRaw]() mutable {
+        SymSecureStringGuard sqlGuard(*sqlCopy);
         auto reader = readerWeak.lock();
         if (!reader || !reader->handle) {
-            OPENSSL_cleanse(sqlCopy, strlen(sqlCopy) + 1);
-            free(sqlCopy);
             return;
         }
 
         SymQueryProgress prog;
-        executeQuery(reader->handle, sqlCopy, nullptr, nullptr, nullptr, nullptr, 0, false,
-                     reinterpret_cast<SymQueryHandle *>(&result), &prog);
+        executeQuery(reader->handle, sqlCopy->c_str(), nullptr, nullptr, nullptr, nullptr, 0, false,
+                     reinterpret_cast<SymQueryHandle *>(&resultRaw), &prog);
 
         // 原子写入进度与结果句柄
         reader->progressCurrentRow.store(prog.currentRow);
         reader->progressTotalRows.store(prog.totalRows);
         reader->progressFinished.store(prog.finished);
         reader->progressErrorCode.store(prog.errorCode);
-        reader->resultHandle = result;
-
-        OPENSSL_cleanse(sqlCopy, strlen(sqlCopy) + 1);
-        free(sqlCopy);
+        reader->resultHandle = resultRaw;
     });
     t.join(); // 保持同步语义以兼容现有测试；weak_ptr 守卫防止 UAF
 
-    *outHandle = db->reader->resultHandle;
+    SymQueryHandle finalHandle = db->reader->resultHandle;
+    if (finalHandle == resultRaw)
+        result.release();
+    *outHandle = finalHandle;
 
     if (outProgress) {
         outProgress->currentRow = db->reader->progressCurrentRow.load();
@@ -1770,8 +1719,10 @@ SYMPHONYSQLITE_EXPORT const char *sym_query_col_name(SymQueryHandle handle, int 
 }
 
 SYMPHONYSQLITE_EXPORT void sym_query_free(SymQueryHandle handle) {
-    if (handle)
-        delete (QueryResult *)handle;
+    if (handle) {
+        std::unique_ptr<QueryResult> owner(static_cast<QueryResult *>(handle));
+        (void)owner;
+    }
 }
 
 // ============================================================
@@ -1834,16 +1785,15 @@ static void computeSymKeyHash(const unsigned char *salt, const unsigned char *ke
                               unsigned char outHash[16]) {
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int digestLen = 0;
-    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    sym::EvpMdCtxPtr ctx(EVP_MD_CTX_new());
     if (!ctx)
         return;
-    if (EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) == 1 && EVP_DigestUpdate(ctx, salt, 16) == 1 &&
-        EVP_DigestUpdate(ctx, key, keyLen) == 1 && EVP_DigestFinal_ex(ctx, digest, &digestLen) == 1 &&
+    if (EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) == 1 && EVP_DigestUpdate(ctx.get(), salt, 16) == 1 &&
+        EVP_DigestUpdate(ctx.get(), key, keyLen) == 1 && EVP_DigestFinal_ex(ctx.get(), digest, &digestLen) == 1 &&
         digestLen >= 16) {
         memcpy(outHash, digest, 16);
     }
     OPENSSL_cleanse(digest, sizeof(digest));
-    EVP_MD_CTX_free(ctx);
 }
 
 static void computeSymHmac(const unsigned char *key, size_t keyLen, const unsigned char *data, size_t dataLen,
@@ -2060,29 +2010,20 @@ static SymphonyError ensureEncMetaTable(SymphonyDB *db) {
 static std::string derivePublicPemFromPrivate(const char *privatePem) {
     if (!privatePem)
         return "";
-    BIO *bio = BIO_new_mem_buf(privatePem, -1);
+    sym::BioPtr bio(BIO_new_mem_buf(privatePem, -1));
     if (!bio)
         return "";
-    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
-    BIO_free(bio);
+    sym::EvpPkeyPtr pkey(PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr));
     if (!pkey)
         return "";
-    BIO *out = BIO_new(BIO_s_mem());
-    if (!out) {
-        EVP_PKEY_free(pkey);
+    sym::BioPtr out(BIO_new(BIO_s_mem()));
+    if (!out)
         return "";
-    }
-    bool ok = PEM_write_bio_PUBKEY(out, pkey) == 1;
-    EVP_PKEY_free(pkey);
-    if (!ok) {
-        BIO_free(out);
+    if (PEM_write_bio_PUBKEY(out.get(), pkey.get()) != 1)
         return "";
-    }
     char *data = nullptr;
-    long len = BIO_get_mem_data(out, &data);
-    std::string pem(data, (size_t)len);
-    BIO_free(out);
-    return pem;
+    long len = BIO_get_mem_data(out.get(), &data);
+    return std::string(data, (size_t)len);
 }
 
 // ============================================================
@@ -2121,19 +2062,22 @@ static bool aesGcmWrap(const unsigned char kek[32], const unsigned char *plain, 
     out.assign(12 + 16 + plainLen, 0);
     if (RAND_bytes(out.data(), 12) != 1)
         return false;
-    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    sym::EvpCipherCtxPtr ctx(EVP_CIPHER_CTX_new());
     if (!ctx)
         return false;
     int len = 0, flen = 0;
-    bool ok = EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
-              EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, 12, nullptr) == 1 &&
-              EVP_EncryptInit_ex(ctx, nullptr, nullptr, kek, out.data()) == 1 &&
-              EVP_EncryptUpdate(ctx, out.data() + 28, &len, plain, (int)plainLen) == 1 &&
-              EVP_EncryptFinal_ex(ctx, out.data() + 28 + len, &flen) == 1 &&
-              EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, 16, out.data() + 12) == 1;
-    EVP_CIPHER_CTX_free(ctx);
-    if (!ok)
+    bool ok = EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
+              EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, 12, nullptr) == 1 &&
+              EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr, kek, out.data()) == 1 &&
+              EVP_EncryptUpdate(ctx.get(), out.data() + 28, &len, plain, (int)plainLen) == 1 &&
+              EVP_EncryptFinal_ex(ctx.get(), out.data() + 28 + len, &flen) == 1 &&
+              EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, 16, out.data() + 12) == 1;
+    if (!ok) {
+        if (!out.empty())
+            OPENSSL_cleanse(out.data(), out.size());
+        out.clear();
         return false;
+    }
     out.resize(28 + (size_t)len + (size_t)flen);
     return true;
 }
@@ -2144,17 +2088,16 @@ static bool aesGcmUnwrap(const unsigned char kek[32], const unsigned char *blob,
         return false;
     size_t ctLen = blobLen - 28;
     out.assign(ctLen, 0);
-    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    sym::EvpCipherCtxPtr ctx(EVP_CIPHER_CTX_new());
     if (!ctx)
         return false;
     int len = 0, flen = 0;
-    bool ok = EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
-              EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, 12, nullptr) == 1 &&
-              EVP_DecryptInit_ex(ctx, nullptr, nullptr, kek, blob) == 1 &&
-              EVP_DecryptUpdate(ctx, out.data(), &len, blob + 28, (int)ctLen) == 1 &&
-              EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, 16, (void *)(blob + 12)) == 1 &&
-              EVP_DecryptFinal_ex(ctx, out.data() + len, &flen) > 0;
-    EVP_CIPHER_CTX_free(ctx);
+    bool ok = EVP_DecryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
+              EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, 12, nullptr) == 1 &&
+              EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, kek, blob) == 1 &&
+              EVP_DecryptUpdate(ctx.get(), out.data(), &len, blob + 28, (int)ctLen) == 1 &&
+              EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, 16, (void *)(blob + 12)) == 1 &&
+              EVP_DecryptFinal_ex(ctx.get(), out.data() + len, &flen) > 0;
     if (!ok) {
         if (!out.empty())
             OPENSSL_cleanse(out.data(), out.size());
@@ -2692,53 +2635,44 @@ static SymphonyError openUnencryptedInternal(const char *path, const SymEncryptC
             sqlite3_close(handle);
         return SYM_ERR_OPEN;
     }
-    auto *db = new SymphonyDB();
+    auto db = std::make_unique<SymphonyDB>();
     db->handle = handle;
     db->filePath = path;
     db->keyMode = SYM_KEY_MODE_NONE;
     db->encryptMode = mode;
-    SymphonyError schemaErr = applySchema(db);
+    SymphonyError schemaErr = applySchema(db.get());
     if (schemaErr != SYM_OK) {
-        sqlite3_close(db->handle);
-        delete db;
         return schemaErr;
     }
     sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
     registerOpenDbPath(db->filePath);
-    *outDB = db;
+    *outDB = db.release();
     return SYM_OK;
 }
 
 SYMPHONYSQLITE_EXPORT SymphonyError sym_db_create_unencrypted(const char *path, SymphonyDB **outDB) {
     if (!path || !outDB)
         return SYM_ERR_INTERNAL;
-    auto *db = new SymphonyDB();
+    auto db = std::make_unique<SymphonyDB>();
     db->filePath = path;
     db->keyMode = SYM_KEY_MODE_NONE;
     db->encryptMode = SYM_MODE_NONE;
     int rc = sqlite3_open(path, &db->handle);
     if (rc != SQLITE_OK) {
-        setSymLastError(db, SYM_ERR_OPEN, sqlite3_errmsg(db->handle));
-        if (db->handle)
-            sqlite3_close(db->handle);
-        delete db;
+        setSymLastError(db.get(), SYM_ERR_OPEN, sqlite3_errmsg(db->handle));
         return SYM_ERR_OPEN;
     }
-    SymphonyError schemaErr = applySchema(db);
+    SymphonyError schemaErr = applySchema(db.get());
     if (schemaErr != SYM_OK) {
-        sqlite3_close(db->handle);
-        delete db;
         return schemaErr;
     }
     sqlite3_exec(db->handle, "PRAGMA journal_mode=WAL", nullptr, nullptr, nullptr);
     std::vector<SymV3ColumnPolicy> policies;
     if (!writeSymSidecarV3(std::string(path) + ".sym", SYM_MODE_NONE, policies, nullptr, 0, 0, nullptr)) {
-        sqlite3_close(db->handle);
-        delete db;
         return SYM_ERR_METADATA;
     }
     registerOpenDbPath(db->filePath);
-    *outDB = db;
+    *outDB = db.release();
     return SYM_OK;
 }
 
@@ -3653,7 +3587,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_async_start(SymphonyDB *db) {
         return SYM_ERR_INTERNAL;
 
     if (!db->asyncQueue) {
-        db->asyncQueue = new AsyncWriteQueue(db);
+        db->asyncQueue = std::make_unique<AsyncWriteQueue>(db);
     }
 
     if (!db->asyncQueue->start()) {
@@ -3706,7 +3640,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_buffer_start(SymphonyDB *db, int maxSize
         return SYM_ERR_INTERNAL;
 
     if (!db->bufferPool) {
-        db->bufferPool = new BufferPool(db, maxSize);
+        db->bufferPool = std::make_unique<BufferPool>(db, maxSize);
     }
     return SYM_OK;
 }
@@ -3734,8 +3668,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_buffer_stop(SymphonyDB *db) {
         return SYM_ERR_INTERNAL;
 
     db->bufferPool->flush();
-    delete db->bufferPool;
-    db->bufferPool = nullptr;
+    db->bufferPool.reset();
     return SYM_OK;
 }
 
@@ -5443,27 +5376,7 @@ static SymphonyError selectEnvelopeRootKey(const std::map<std::string, MigColSpe
     return SYM_OK;
 }
 
-template <typename F> struct MigScopeExit {
-    F fn;
-    explicit MigScopeExit(F f) : fn(f) {}
-    ~MigScopeExit() {
-        fn();
-    }
-};
-
-struct SqliteCloser {
-    void operator()(sqlite3 *h) const {
-        if (h)
-            sqlite3_close(h);
-    }
-};
-
-struct SymphonyDbCloser {
-    void operator()(SymphonyDB *db) const {
-        if (db)
-            sym_db_close(db);
-    }
-};
+template <typename F> using MigScopeExit = sym::ScopeExit<F>;
 
 struct CustomSchemaGuard {
     std::string saved;
@@ -6131,7 +6044,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_migrate_encryption(const SymMigration
     const bool preserveSourceCols = !explicitTargetCols && config->target_mode != SYM_MODE_NONE && !dropSourceCols;
 
     SymphonyError srcErr = SYM_OK;
-    std::unique_ptr<sqlite3, SqliteCloser> srcHandle(openMigrationSourceRaw(config, sourceProfile, &srcErr));
+    sym::SqliteDbPtr srcHandle(openMigrationSourceRaw(config, sourceProfile, &srcErr));
     if (!srcHandle || srcErr != SYM_OK)
         return (srcErr != SYM_OK) ? srcErr : SYM_ERR_OPEN;
 
@@ -6140,7 +6053,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_migrate_encryption(const SymMigration
     if (err != SYM_OK)
         return err;
     std::map<std::string, SymColCrypto *> sourceCtxs;
-    MigScopeExit sourceCleanup([&]() {
+    auto sourceCleanup = sym::makeScopeExit([&]() {
         destroyColContexts(sourceCtxs);
         wipeColSpecs(sourceSpecs);
     });
@@ -6174,7 +6087,7 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_migrate_encryption(const SymMigration
     const std::string tempBase = migrateTempBase(dbPath);
     CustomSchemaGuard schemaGuard;
     bool swapped = false;
-    MigScopeExit tempCleanup([&]() {
+    auto tempCleanup = sym::makeScopeExit([&]() {
         if (!swapped)
             cleanupTempGroup(dbPath);
     });
@@ -6186,11 +6099,11 @@ SYMPHONYSQLITE_EXPORT SymphonyError sym_db_migrate_encryption(const SymMigration
             sym_db_close(targetRaw);
         return (err != SYM_OK) ? err : SYM_ERR_MIGRATION;
     }
-    std::unique_ptr<SymphonyDB, SymphonyDbCloser> targetDb(targetRaw);
+    sym::SymDbPtr targetDb(targetRaw);
 
     std::map<std::string, MigColSpec> targetSpecs;
     std::map<std::string, SymColCrypto *> targetCtxs;
-    MigScopeExit targetCleanup([&]() {
+    auto targetCleanup = sym::makeScopeExit([&]() {
         destroyColContexts(targetCtxs);
         wipeColSpecs(targetSpecs);
     });

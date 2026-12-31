@@ -146,6 +146,14 @@ def pre_commit():
         elif proc.returncode != 0:
             errors.append("scripts/check_versions.py failed:\n" + (proc.stdout + proc.stderr).strip())
 
+    src_files = [rel for rel in files if rel.startswith("src/") and rel.endswith((".cpp", ".h", ".hpp", ".cc"))]
+    if src_files:
+        proc = run_cmd([sys.executable, str(ROOT / "scripts" / "check_raii.py")], 20)
+        if proc is None:
+            errors.append("scripts/check_raii.py timed out")
+        elif proc.returncode != 0:
+            errors.append("scripts/check_raii.py failed:\n" + (proc.stdout + proc.stderr).strip())
+
     if errors:
         for e in errors:
             print(f"[pre-commit] {e}", file=sys.stderr)

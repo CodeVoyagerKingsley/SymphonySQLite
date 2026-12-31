@@ -72,6 +72,14 @@ struct ReaderContext {
     std::mutex mutex;
 
     ReaderContext() : handle(nullptr), resultHandle(nullptr) {}
+    ReaderContext(const ReaderContext &) = delete;
+    ReaderContext &operator=(const ReaderContext &) = delete;
+    ~ReaderContext() {
+        if (handle) {
+            sqlite3_close_v2(handle);
+            handle = nullptr;
+        }
+    }
 };
 
 struct SymphonyDB {
@@ -80,8 +88,8 @@ struct SymphonyDB {
     int lastErrorCode = 0;
     std::mutex mutex;
     std::string filePath;
-    AsyncWriteQueue *asyncQueue;
-    BufferPool *bufferPool;
+    std::unique_ptr<AsyncWriteQueue> asyncQueue;
+    std::unique_ptr<BufferPool> bufferPool;
     std::shared_ptr<ReaderContext> reader;
 
     int keyMode;
@@ -98,20 +106,10 @@ struct SymphonyDB {
     int symKeyVersion = 0;
     std::vector<std::pair<int, std::string>> symKeyRing; // version -> raw DEK_sym
     bool locked = false;
-    SymphonyDB()
-        : handle(nullptr), asyncQueue(nullptr), bufferPool(nullptr), reader(nullptr), keyMode(-1),
-          encryptMode(SYM_MODE_WHOLE_DB), pageCipher(SYM_PAGE_CIPHER_UNKNOWN) {}
-    ~SymphonyDB() {
-        symSecureClearString(lastError);
-        symSecureClearString(aesKeyPlain);
-        symSecureClearString(externalPrivateKeyPEM);
-        symSecureClearString(kek);
-        symSecureClearString(symDek);
-        symSecureClearString(kdfSalt);
-        for (auto &entry : symKeyRing)
-            symSecureClearString(entry.second);
-        symKeyRing.clear();
-    }
+    SymphonyDB();
+    SymphonyDB(const SymphonyDB &) = delete;
+    SymphonyDB &operator=(const SymphonyDB &) = delete;
+    ~SymphonyDB();
 };
 
 // 内部函数声明（不暴露于公共 C ABI）

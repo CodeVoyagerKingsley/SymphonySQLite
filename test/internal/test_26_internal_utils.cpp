@@ -6,10 +6,13 @@
 //
 
 #include "InternalUtils.h"
+#include "SymRaii.h"
+#include "SymphonyInternal.h"
 #include "test_report.h"
 
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -104,6 +107,65 @@ static bool testFastHexEncode() {
     return ok;
 }
 
+static bool testRaiiPrimitives() {
+    bool ok = true;
+
+    int scopeRuns = 0;
+    {
+        auto guard = sym::makeScopeExit([&scopeRuns]() { scopeRuns++; });
+        (void)guard;
+    }
+    ok = ok && scopeRuns == 1;
+    {
+        auto guard = sym::makeScopeExit([&scopeRuns]() { scopeRuns++; });
+        guard.release();
+    }
+    ok = ok && scopeRuns == 1;
+
+    int deleted = 0;
+    struct Deleter {
+        int *count;
+        void operator()(int *p) const noexcept {
+            if (p) {
+                (*count)++;
+                delete p;
+            }
+        }
+    };
+    {
+        std::unique_ptr<int, Deleter> value(new int(42), Deleter{&deleted});
+        ok = ok && value && *value == 42;
+    }
+    ok = ok && deleted == 1;
+
+    {
+        sym::EvpMdCtxPtr md(EVP_MD_CTX_new());
+        ok = ok && md != nullptr;
+    }
+    {
+        sym::EvpPkeyCtxPtr pctx(EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
+        ok = ok && pctx != nullptr;
+    }
+    {
+        sym::SqliteStmtPtr stmt(nullptr);
+        ok = ok && !stmt;
+    }
+
+    {
+        std::string secret = "top-secret";
+        SymSecureStringGuard guard(secret);
+        (void)guard;
+    }
+    std::string cleared = "x";
+    {
+        SymSecureStringGuard guard(cleared);
+    }
+    ok = ok && cleared.empty();
+
+    check(ok, "26d: RAII helpers (ScopeExit, custom deleter, OpenSSL, secure string guard)");
+    return ok;
+}
+
 int run_test_26_internal_utils(int *passed, int *failed) {
     g_passed = 0;
     g_failed = 0;
@@ -113,6 +175,7 @@ int run_test_26_internal_utils(int *passed, int *failed) {
     testJsonFindKey();
     testFastMemcpy();
     testFastHexEncode();
+    testRaiiPrimitives();
     if (passed)
         *passed = g_passed;
     if (failed)

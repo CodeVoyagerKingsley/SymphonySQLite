@@ -370,6 +370,7 @@ sym_db_create_builtin("mydata.db", &db);
   - 迁移引擎对 `MigValue` 文本/Blob、`MigColSpec` 密钥/密码/私钥副本、摘要行缓冲与 `QueryResult` 结果缓存执行作用域结束清零；`SymphonyDB` 关闭时清零密钥、私钥 PEM、`lastError` 与密钥环。
   - SymphonyCrypto 源码审计与运行时加固（v2.0.4）：明文返回串均为独立 `malloc`（无 arena/pool），`sym_crypto_free_string` 已以 `OPENSSL_cleanse` 擦除正文与结尾 NUL；内置 2.0.4 运行时额外清理解密/加密与文件路径临时明文缓冲、解包密钥缓冲，并在 `sym_crypto_ctx_destroy` 释放前擦除 `symKey`/`wrappedKey`/`lastError`；Windows DLL 使用 MSVC `/MT` 静态 CRT 与静态 OpenSSL（仅依赖 Windows 系统 DLL），Linux `.so` 静态链接 C++ 运行时与 OpenSSL 4（仅依赖 glibc），并补齐自定义交叉链接 DSO 的 `__dso_handle`/`__cxa_finalize` 清理以保证 `dlclose` 后退出阶段安全；SQLite 适配层额外擦除 DLL 原始返回缓冲，不保留第二份未清零明文。
   - 边界：仅降低进程堆/栈释放后的残留风险，不保证 swap/core dump/SSD/崩溃转储等物理擦除；`sym_db_query` 回调参数由 SQLite 持有且库不缓存，调用方需自行处理副本；`sym_db_last_error()` 可能包含 SQL 错误文本，应避免在 raw SQL 中拼接敏感字面量。
+- **RAII 与资源所有权（plans/26）**：公共 C ABI 保持不透明句柄与显式释放接口（`sym_db_close`、`sym_query_free`、`sym_free_string` 等）；内部 C++ 统一使用 `unique_ptr` 自定义 deleter、`sym::ScopeExit` 与安全清理 guard 管理 SQLite 语句、异步查询缓冲、列加密适配器与 OpenSSL 密钥对象，析构与错误路径自动释放；`SymphonyDB` 析构统一停止队列/刷新缓冲池/关闭 Reader 与主句柄/清理敏感字段；规范与审查清单见 [docs/raii.md](docs/raii.md)。
 
 ### 错误码
 
