@@ -14,6 +14,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 static int g_passed = 0;
@@ -147,8 +148,14 @@ static bool testRaiiPrimitives() {
         ok = ok && pctx != nullptr;
     }
     {
-        sym::SqliteStmtPtr stmt(nullptr);
-        ok = ok && !stmt;
+        // Avoid instantiating sqlite3_finalize from test_main (the test executable does not
+        // link sqlite3mc directly); alias/non-copyability is checked at compile time instead.
+        static_assert(std::is_same_v<sym::SqliteStmtPtr, std::unique_ptr<sqlite3_stmt, sym::SqliteStmtCloser>>,
+                      "SqliteStmtPtr must use SqliteStmtCloser");
+        static_assert(std::is_same_v<sym::SqliteDbPtr, std::unique_ptr<sqlite3, sym::SqliteDbCloser>>,
+                      "SqliteDbPtr must use SqliteDbCloser");
+        static_assert(!std::is_copy_constructible_v<sym::SqliteStmtPtr>, "SqliteStmtPtr must not be copyable");
+        ok = ok && true;
     }
 
     {
