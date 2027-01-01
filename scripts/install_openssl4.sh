@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Legacy helper: older prebuilt SymphonyCrypto .so releases dynamically linked
 # OpenSSL 4 (DT_NEEDED: libcrypto.so.4 / libssl.so.4; RUNPATH included
-# /usr/local/openssl-4.0.2/lib64). The current bundled 2.0.6 runtime statically
+# /usr/local/openssl-4.1.1/lib64). The current bundled 2.1.0 runtime statically
 # links OpenSSL 4 and the C++ runtime, depending only on glibc, so CI no longer
 # invokes this script; it remains for optional local OpenSSL 4 runtime builds.
 # The build result is cached in a writable directory; only the runtime libraries are copied
 # to the RUNPATH location under /usr/local.
 set -euo pipefail
 
-OPENSSL_VERSION="${OPENSSL_VERSION:-4.0.2}"
+OPENSSL_VERSION="${OPENSSL_VERSION:-4.1.1}"
 PREFIX="/usr/local/openssl-${OPENSSL_VERSION}"
 CACHE_DIR="${OPENSSL4_CACHE_DIR:-${HOME}/.cache/openssl-${OPENSSL_VERSION}}"
 BUILD_BASE="${RUNNER_TEMP:-/tmp}/openssl-${OPENSSL_VERSION}-build"
