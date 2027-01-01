@@ -63,7 +63,7 @@ MIT 许可全文：<https://opensource.org/licenses/MIT>；原始 SQLite 公共�
 ## 4. SymphonyCrypto 运行时（随仓预编译二进制，动态加载）
 
 - 位置：`3rdparty/SymphonyCrypto/windows/SymphonyCrypto.dll`、`3rdparty/SymphonyCrypto/linux/SymphonyCrypto.so`
-- 版本：`2.0.5`（内部临时明文缓冲与 `sym_crypto_ctx_destroy` 密钥清理加固；Windows MSVC `/MT` 静态 CRT + 静态 OpenSSL；Linux 静态 C++ 运行时与静态 OpenSSL 4，仅依赖 glibc；`__dso_handle`/`__cxa_finalize` DSO 清理与卸载前 `OPENSSL_cleanup()` 请求）
+- 版本：Linux `2.0.6`（内部临时明文缓冲与 `sym_crypto_ctx_destroy` 密钥清理加固；Linux 静态 C++ 运行时与静态 OpenSSL 4.0.2，仅依赖 glibc；`__dso_handle`/`__cxa_finalize` DSO 清理、卸载前 `OPENSSL_cleanup()` 调用及 OpenSSL `master_key` pthread/TLS key 清理补丁，修复重复 `dlopen → 调用 → dlclose` 泄漏）；Windows DLL `2.0.5`（MSVC `/MT` 静态 CRT + 静态 OpenSSL 4.0.x；本轮未重建；Windows 构建仍使用 OpenSSL 4.0.x，存在 TLS/pthread key 泄漏隐患，将在 OpenSSL 4.1.1 全平台升级时一并修复，关联 CR-P0-03）
 - 用途：列级加密 AES-256-GCM + HMAC-SHA256（运行时 `LoadLibrary`/`dlopen` 动态加载，零静态链接）
 - 授权：与本项目同属 Symphony 生态，按 AGPL-3.0 / 商业双授权分发；如单独分发该预编译模块，需随附对应许可文本。若该二进制另有第三方来源或独立许可，需在此补充其版权与许可声明。
 
