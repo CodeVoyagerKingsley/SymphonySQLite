@@ -647,6 +647,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libssl-dev clang-tidy cppcheck
       - name: Version consistency
         run: python3 scripts/check_versions.py
+      - name: Verify bundled SymphonyCrypto runtime ABI
+        run: >-
+          python3 scripts/check_crypto_runtime_abi.py
+          --windows-dll 3rdparty/SymphonyCrypto/windows/SymphonyCrypto.dll
+          --linux-so 3rdparty/SymphonyCrypto/linux/SymphonyCrypto.so
+          --linux-dir 3rdparty/SymphonyCrypto/linux
       - name: Configure (compile_commands.json)
         run: >-
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug

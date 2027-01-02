@@ -191,6 +191,7 @@ conanbuildinfo.*
 # ============================================================
 !3rdparty/
 !3rdparty/SymphonyCrypto/
+!3rdparty/SymphonyCrypto/VERSION
 !3rdparty/SymphonyCrypto/windows/
 !3rdparty/SymphonyCrypto/windows/*.dll
 !3rdparty/SymphonyCrypto/linux/
